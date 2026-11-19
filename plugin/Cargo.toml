@@ -1,0 +1,23 @@
+[package]
+name = "depth-map-su"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "depth_map_su"
+crate-type = ["cdylib"]
+
+[features]
+default = []
+# 検証用本体での自動操作。配布ビルドには付けない。
+selftest = []
+
+[dependencies]
+depth-map-core = { path = "../core" }
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+aviutl2 = { version = "=0.50.0", default-features = false, features = ["generic"] }
+aviutl2-eframe = "=0.50.0"
+image = { workspace = true }

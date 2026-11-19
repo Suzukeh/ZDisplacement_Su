@@ -1,0 +1,244 @@
+use depth_map_worker::*;
+use image::{ImageBuffer, Luma, RgbImage};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+/// 入力の赤成分に `scale` を掛けた値を深度とする偽モデル。推論エンジン無しで契約を検証する。
+struct FakeModel {
+    scale: f32,
+    calls: usize,
+}
+impl DepthModel for FakeModel {
+    fn infer(&mut self, image: &RgbImage) -> anyhow::Result<ImageBuffer<Luma<f32>, Vec<f32>>> {
+        self.calls += 1;
+        Ok(ImageBuffer::from_fn(
+            image.width(),
+            image.height(),
+            |x, y| Luma([image.get_pixel(x, y)[0] as f32 * self.scale]),
+        ))
+    }
+}
+
+fn temp_dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("depth_worker_test_{name}_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// 2フレームのジョブを作る。フレーム0は赤=0〜99、フレーム1は赤=100〜199。
+fn make_job(root: &Path, frames: usize, edit: impl FnOnce(&mut serde_json::Value)) -> PathBuf {
+    let job_dir = root.join("job");
+    let input = job_dir.join("input");
+    std::fs::create_dir_all(&input).unwrap();
+    for index in 0..frames {
+        let image = RgbImage::from_fn(100, 10, |x, _| {
+            image::Rgb([(x + 100 * index as u32) as u8, 0, 0])
+        });
+        image
+            .save(input.join(format!("frame_{index:06}.png")))
+            .unwrap();
+    }
+    let model = root.join("model.onnx");
+    std::fs::write(&model, b"fake model bytes").unwrap();
+    let mut value = serde_json::json!({
+        "version": 1, "job_id": "unit", "input_dir": input, "output_dir": job_dir.join("depth"),
+        "frame_count": frames, "fps_num": 30000, "fps_den": 1001, "source_start_frame": 0,
+        "source_snapshot": "test", "source_hash": "abc", "model_path": model,
+    });
+    edit(&mut value);
+    let path = job_dir.join("job.json");
+    std::fs::write(&path, value.to_string()).unwrap();
+    path
+}
+
+fn read_json(path: &Path) -> serde_json::Value {
+    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+}
+
+#[test]
+fn completes_with_shared_normalization() {
+    let root = temp_dir("complete");
+    let job = Job::load(&make_job(&root, 2, |_| {})).unwrap();
+    let mut model = FakeModel {
+        scale: 1.0,
+        calls: 0,
+    };
+    assert_eq!(run(&job, &mut model).unwrap(), Outcome::Completed);
+    assert_eq!(model.calls, 2);
+
+    let result = read_json(&job.directory.join("result.json"));
+    assert_eq!(result["status"], "completed");
+    assert_eq!(result["frame_count"], 2);
+    assert_eq!(
+        (result["width"].as_u64(), result["height"].as_u64()),
+        (Some(100), Some(10))
+    );
+    assert_eq!(
+        (result["fps_num"].as_u64(), result["fps_den"].as_u64()),
+        (Some(30000), Some(1001))
+    );
+    assert_eq!(result["source_hash"], "abc");
+    assert_eq!(result["model_sha256"].as_str().unwrap().len(), 64);
+    assert_eq!(
+        read_json(&job.directory.join("progress.json"))["status"],
+        "completed"
+    );
+
+    // 共通の範囲で正規化：フレーム0は暗い側、フレーム1は明るい側に寄る。
+    let first = image::open(job.spec.output_dir.join("depth_000000.png"))
+        .unwrap()
+        .to_rgb8();
+    let second = image::open(job.spec.output_dir.join("depth_000001.png"))
+        .unwrap()
+        .to_rgb8();
+    assert_eq!(first.get_pixel(0, 0)[0], 0);
+    assert_eq!(second.get_pixel(99, 0)[0], 255);
+    assert!(first.get_pixel(99, 0)[0] < 130 && second.get_pixel(0, 0)[0] > 125);
+    // 一時ファイルは残さない。
+    assert!(!job.directory.join("raw").exists());
+}
+
+#[test]
+fn cancel_flag_stops_without_result() {
+    let root = temp_dir("cancel");
+    let job = Job::load(&make_job(&root, 2, |_| {})).unwrap();
+    std::fs::write(job.directory.join("cancel.flag"), b"cancel").unwrap();
+    let mut model = FakeModel {
+        scale: 1.0,
+        calls: 0,
+    };
+    assert_eq!(run(&job, &mut model).unwrap(), Outcome::Cancelled);
+    assert_eq!(model.calls, 0);
+    assert_eq!(
+        read_json(&job.directory.join("progress.json"))["status"],
+        "cancelled"
+    );
+    assert!(!job.directory.join("result.json").exists());
+}
+
+#[test]
+fn rejects_invalid_jobs() {
+    let root = temp_dir("invalid");
+    type Edit = Box<dyn FnOnce(&mut serde_json::Value)>;
+    let cases: Vec<(&str, Edit)> = vec![
+        ("version", Box::new(|v| v["version"] = 2.into())),
+        ("frame_count", Box::new(|v| v["frame_count"] = 0.into())),
+        ("fps", Box::new(|v| v["fps_den"] = 0.into())),
+        (
+            "absolute",
+            Box::new(|v| v["model_path"] = "relative.onnx".into()),
+        ),
+    ];
+    for (name, edit) in cases {
+        let _ = std::fs::remove_dir_all(root.join("job"));
+        let error = Job::load(&make_job(&root, 1, edit)).err();
+        assert!(error.is_some(), "{name} should be rejected");
+    }
+}
+
+#[test]
+fn missing_frame_and_size_change_are_errors() {
+    let root = temp_dir("frames");
+    let job = Job::load(&make_job(&root, 2, |v| v["frame_count"] = 3.into())).unwrap();
+    let error = run(
+        &job,
+        &mut FakeModel {
+            scale: 1.0,
+            calls: 0,
+        },
+    )
+    .unwrap_err();
+    assert!(format!("{error:#}").contains("frame_000002.png"));
+
+    let root = temp_dir("size");
+    let path = make_job(&root, 2, |_| {});
+    RgbImage::new(50, 10)
+        .save(path.parent().unwrap().join("input/frame_000001.png"))
+        .unwrap();
+    let job = Job::load(&path).unwrap();
+    let error = run(
+        &job,
+        &mut FakeModel {
+            scale: 1.0,
+            calls: 0,
+        },
+    )
+    .unwrap_err();
+    assert!(format!("{error:#}").contains("size changed"));
+}
+
+#[test]
+fn atomic_write_waits_for_reader_without_delete_share() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let root = temp_dir("atomic");
+    let target = root.join("progress.json");
+    std::fs::write(&target, b"old").unwrap();
+    // FILE_SHARE_DELETE 無しで開いた読み手（古いプラグイン相当）を200msだけ保持する。
+    let reader = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0x1 | 0x2)
+        .open(&target)
+        .unwrap();
+    let handle = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(200));
+        drop(reader);
+    });
+    write_atomic(&target, b"new", Duration::from_secs(5)).unwrap();
+    handle.join().unwrap();
+    assert_eq!(std::fs::read(&target).unwrap(), b"new");
+    assert!(
+        std::fs::read_dir(&root).unwrap().all(|e| !e
+            .unwrap()
+            .path()
+            .to_string_lossy()
+            .ends_with(".tmp"))
+    );
+}
+
+#[test]
+fn normalize_handles_flat_and_non_finite() {
+    assert_eq!(normalize(5.0, 5.0, 5.0), 0);
+    assert_eq!(normalize(f32::NAN, 0.0, 1.0), 0);
+    assert_eq!(normalize(2.0, 0.0, 1.0), 255);
+    assert_eq!(normalize(0.5, 0.0, 1.0), 127);
+}
+
+/// 実モデルでの推論。`DEPTH_MAP_MODEL` にONNXファイルのパスを指定したときだけ走る。
+#[test]
+fn real_model_produces_spatial_depth() {
+    let Some(path) = std::env::var_os("DEPTH_MAP_MODEL") else {
+        eprintln!("DEPTH_MAP_MODEL 未指定のため省略");
+        return;
+    };
+    let mut model = OnnxDepth::load(Path::new(&path)).unwrap();
+    // 上が遠い空、下が手前の地面に見える縦グラデーション。
+    let image = RgbImage::from_fn(320, 180, |_, y| {
+        let v = (y * 255 / 179) as u8;
+        image::Rgb([v, 255 - v, 128])
+    });
+    let depth = model.infer(&image).unwrap();
+    assert_eq!(depth.dimensions(), (320, 180));
+    let (low, high) = depth
+        .iter()
+        .fold((f32::MAX, f32::MIN), |(l, h), v| (l.min(*v), h.max(*v)));
+    assert!(high - low > 1e-3, "depth is flat: {low}..{high}");
+}
+
+/// 深度値は0〜1に収まらない（モデル出力は2〜5程度）。縮小・拡大で値を丸めないこと。
+#[test]
+fn postprocess_keeps_values_outside_unit_range() {
+    let flat = postprocess(vec![3.5; 6 * 4], 6, 4, 13, 9).unwrap();
+    assert!(
+        flat.iter().all(|v| (v - 3.5).abs() < 1e-4),
+        "constant must stay 3.5"
+    );
+    // 横方向の線形な傾き（2〜7）は、縮小しても端から端まで増え続ける。
+    let ramp: Vec<f32> = (0..8 * 8)
+        .map(|i| 2.0 + (i % 8) as f32 * 5.0 / 7.0)
+        .collect();
+    let small = postprocess(ramp, 8, 8, 5, 3).unwrap();
+    let row: Vec<f32> = (0..5).map(|x| small.get_pixel(x, 1)[0]).collect();
+    assert!(row.windows(2).all(|w| w[1] > w[0]), "{row:?}");
+    assert!(row[0] > 1.9 && row[4] < 7.1 && row[4] > 5.0, "{row:?}");
+}

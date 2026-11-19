@@ -1,0 +1,44 @@
+--information:深度マップ_Su v1.0.0 by Suzuke
+--label:素材
+--folder@folder:保存フォルダー
+--value@fps:解析FPS,30
+--track@frames:解析フレーム数,1,1000000,1,1
+--track@speed:再生速度[%],-1000,1000,100,1
+--track@start:開始位置[秒],-3600,3600,0,0.001
+
+--[[
+PNG連番を時間に合わせて読み込む深度マップ素材。
+読込失敗時は透明のままにし、映像へ警告を合成しない。
+]]
+
+local function clear_output()
+    obj.clearbuffer("object")
+    obj.setoption("draw_state", true)
+end
+
+local rate = tonumber(fps)
+if not rate and type(fps) == "string" then
+    local numerator, denominator = fps:match("^%s*(%d+)%s*/%s*(%d+)%s*$")
+    numerator, denominator = tonumber(numerator), tonumber(denominator)
+    if numerator and denominator and denominator > 0 then
+        rate = numerator / denominator
+    end
+end
+if not rate or rate <= 0 or type(folder) ~= "string" or #folder == 0 then
+    clear_output()
+    return
+end
+
+local count = math.max(1, math.floor(frames))
+local seconds = start + obj.time * speed / 100
+local frame = math.floor(seconds * rate + 1e-7)
+frame = math.max(0, math.min(count - 1, frame))
+local separator = "\\"
+if folder:sub(-1) == "/" or folder:sub(-1) == "\\" then
+    separator = ""
+end
+local path = folder .. separator .. string.format("depth_%06d.png", frame)
+if not obj.load("image", path) then
+    clear_output()
+end
+
