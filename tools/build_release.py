@@ -3,7 +3,7 @@
   py -3 tools/build_release.py --model <depth-anything-v2-small.onnx> [--skip-build]
 
 1. `cargo build --release` で .aux2 と推論ワーカーを作る（--skip-build で省略）
-2. build/pkg/ に配布構成を組み、dist/DepthMap_Su-v<版>.zip を作る
+2. build/pkg/ に配布構成を組み、dist/ZDisplacement_Su-v<版>.zip を作る
 3. 導入先ファイルの XXH3_128 を計算し、catalog/ の JSON（確認用・index用・GUI貼り付け用）を書く
 
 モデルは同梱するが、リポジトリには入れない（99MB）。SHA-256 を照合してから詰める。
@@ -19,31 +19,35 @@ ROOT = Path(__file__).resolve().parents[1]
 BUILD = ROOT / "build" / "pkg"
 DIST = ROOT / "dist"
 CATALOG = ROOT / "catalog"
-PACKAGE_ID = "Suzuke.DepthMap_Su"
+PACKAGE_ID = "Suzuke.ZDisplacement_Su"
 MODEL_FILE = "depth-anything-v2-small.onnx"
 MODEL_SHA256 = "afb6a5c28f3b6bf1618c6e43f02073ef9dfdc70e937502d51603e57b0a1df10c"
-PLUGIN_DIR = "Plugin/DepthMap_Su"
+PLUGIN_DIR = "Plugin/ZDisplacement_Su"
 SCRIPT_DIR = "Script"
+PLUGINS = "{pluginsDir}/ZDisplacement_Su"
+SCRIPTS = "{scriptsDir}/ZDisplacement_Su"
 
 # zip内のパス -> カタログでの導入先
 INSTALL = {
-    f"{PLUGIN_DIR}/depth_map_su.aux2": "{pluginsDir}/DepthMap_Su",
-    f"{PLUGIN_DIR}/depth_map_worker.exe": "{pluginsDir}/DepthMap_Su",
-    f"{PLUGIN_DIR}/models/{MODEL_FILE}": "{pluginsDir}/DepthMap_Su/models",
-    f"{PLUGIN_DIR}/README.md": "{pluginsDir}/DepthMap_Su",
-    f"{PLUGIN_DIR}/LICENSE": "{pluginsDir}/DepthMap_Su",
-    f"{PLUGIN_DIR}/THIRD_PARTY_LICENSES.md": "{pluginsDir}/DepthMap_Su",
-    f"{PLUGIN_DIR}/licenses/Apache-2.0.txt": "{pluginsDir}/DepthMap_Su/licenses",
-    f"{PLUGIN_DIR}/licenses/onnxruntime-LICENSE.txt": "{pluginsDir}/DepthMap_Su/licenses",
-    f"{PLUGIN_DIR}/licenses/onnxruntime-ThirdPartyNotices.txt": "{pluginsDir}/DepthMap_Su/licenses",
-    f"{PLUGIN_DIR}/licenses/rust-crates.txt": "{pluginsDir}/DepthMap_Su/licenses",
-    f"{SCRIPT_DIR}/深度マップ_Su.obj2": "{scriptsDir}/DepthMap_Su",
+    f"{PLUGIN_DIR}/depth_map_su.aux2": PLUGINS,
+    f"{PLUGIN_DIR}/depth_map_worker.exe": PLUGINS,
+    f"{PLUGIN_DIR}/models/{MODEL_FILE}": PLUGINS + "/models",
+    f"{PLUGIN_DIR}/README.md": PLUGINS,
+    f"{PLUGIN_DIR}/LICENSE": PLUGINS,
+    f"{PLUGIN_DIR}/THIRD_PARTY_LICENSES.md": PLUGINS,
+    f"{PLUGIN_DIR}/licenses/Apache-2.0.txt": PLUGINS + "/licenses",
+    f"{PLUGIN_DIR}/licenses/onnxruntime-LICENSE.txt": PLUGINS + "/licenses",
+    f"{PLUGIN_DIR}/licenses/onnxruntime-ThirdPartyNotices.txt": PLUGINS + "/licenses",
+    f"{PLUGIN_DIR}/licenses/rust-crates.txt": PLUGINS + "/licenses",
+    f"{SCRIPT_DIR}/Z変位_Su.anm2": SCRIPTS,
+    f"{SCRIPT_DIR}/深度マップ_Su.obj2": SCRIPTS,
 }
 # 更新判定に使う主要ファイル（ライセンス文書は除く）
 HASHED = [
     f"{PLUGIN_DIR}/depth_map_su.aux2",
     f"{PLUGIN_DIR}/depth_map_worker.exe",
     f"{PLUGIN_DIR}/models/{MODEL_FILE}",
+    f"{SCRIPT_DIR}/Z変位_Su.anm2",
     f"{SCRIPT_DIR}/深度マップ_Su.obj2",
 ]
 
@@ -66,12 +70,12 @@ def entry(version: str, hashes: dict[str, str], notes: dict) -> dict:
     uninstall = [{"action": "delete", "path": catalog_path(src)} for src in INSTALL]
     return {
         "id": PACKAGE_ID,
-        "name": "深度マップ_Su",
-        "type": "汎用プラグイン",
+        "name": "Z変位_Su",
+        "type": "スクリプト",
         "summary": notes["summary"],
-        "description": "https://raw.githubusercontent.com/Suzukeh/DepthMap_Su/main/README.md",
+        "description": "https://raw.githubusercontent.com/Suzukeh/ZDisplacement_Su/main/README.md",
         "author": "Suzuke",
-        "repoURL": "https://github.com/Suzukeh/DepthMap_Su",
+        "repoURL": "https://github.com/Suzukeh/ZDisplacement_Su",
         "latest-version": version,
         "licenses": [{"type": "MIT", "isCustom": False,
                       "copyrights": [{"years": "2026", "holder": "Suzuke"}], "licenseBody": None}],
@@ -80,8 +84,8 @@ def entry(version: str, hashes: dict[str, str], notes: dict) -> dict:
         "images": [{"thumbnail": f"./image/{PACKAGE_ID}_thumbnail.webp",
                     "infoImg": [f"./image/{PACKAGE_ID}_preview.webp"]}],
         "installer": {
-            "source": {"github": {"owner": "Suzukeh", "repo": "DepthMap_Su",
-                                  "pattern": "^DepthMap_Su-v.*\\.zip$"}},
+            "source": {"github": {"owner": "Suzukeh", "repo": "ZDisplacement_Su",
+                                  "pattern": "^ZDisplacement_Su-v.*\\.zip$"}},
             "install": install,
             "uninstall": uninstall,
         },
@@ -118,6 +122,7 @@ def main() -> int:
         f"{PLUGIN_DIR}/README.md": ROOT / "README.md",
         f"{PLUGIN_DIR}/LICENSE": ROOT / "LICENSE",
         f"{PLUGIN_DIR}/THIRD_PARTY_LICENSES.md": ROOT / "THIRD_PARTY_LICENSES.md",
+        f"{SCRIPT_DIR}/Z変位_Su.anm2": ROOT / "Script" / "Z変位_Su.anm2",
         f"{SCRIPT_DIR}/深度マップ_Su.obj2": ROOT / "Script" / "深度マップ_Su.obj2",
     }
     for name in ("Apache-2.0.txt", "onnxruntime-LICENSE.txt",
@@ -130,7 +135,7 @@ def main() -> int:
         shutil.copy2(source, destination)
 
     DIST.mkdir(exist_ok=True)
-    archive = DIST / f"DepthMap_Su-{version}.zip"
+    archive = DIST / f"ZDisplacement_Su-{version}.zip"
     archive.unlink(missing_ok=True)
     with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as zf:
         for path in sorted(BUILD.rglob("*")):

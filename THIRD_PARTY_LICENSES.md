@@ -1,8 +1,8 @@
 # Third-party licenses
 
-The release package (`DepthMap_Su-v*.zip`) contains the following third-party
-software and data. Full license texts are in the [`licenses/`](licenses/) folder,
-which is installed next to the plugin (`Plugin/DepthMap_Su/licenses/`).
+The release package (`ZDisplacement_Su-v*.zip`) contains the following third-party
+software and data (the `Z変位_Su.anm2` script itself contains no third-party code). Full license texts are in the [`licenses/`](licenses/) folder,
+which is installed next to the plugin (`Plugin/ZDisplacement_Su/licenses/`).
 
 | Component | Where | License | Full text |
 |---|---|---|---|

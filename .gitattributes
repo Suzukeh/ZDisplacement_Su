@@ -3,3 +3,4 @@
 *.exe binary
 *.aux2 binary
 *.zip binary
+*.anm2 text eol=crlf

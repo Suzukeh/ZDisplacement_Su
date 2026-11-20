@@ -1,0 +1,279 @@
+--information:Z変位マップ_Su v1.0.0 by Suzuke
+--label:加工
+--track@strength:強さ,-2000,2000,100,1
+--track@div_x:分割数X,1,192,32,1
+--track@div_y:分割数Y,1,192,32,1
+--trackgroup@div_x,div_y:分割数
+--select@face_mode:面モード=0,連続面=0,ブロック=1,ブロック(側面あり)=2
+--track@base:基準[%],0,100,50,0.1
+--track@blur:マップぼかし,0,100,0,0.1
+--check@culling:裏面を表示しない,true
+--check@skip_transparent:透明部分を描画しない,true
+--check@apply_following:後続効果を先に適用,true
+--select@map_source:高さマップ=0,自身のピクセル情報=0,別レイヤー=1,画像ファイル=2,動画ファイル=3
+--track@map_layer:高さマップのレイヤー,1,1000,1,1
+--file@map_file:高さマップファイル
+
+if strength == 0 then
+    return
+end
+
+-- API仕様（lua.txt 345行）：obj.drawpoly() で描くと、この効果より後ろに並べた
+-- フィルタ効果は自動実行されない。黙って落とさないよう、引数なしの obj.effect() で
+-- 先に元画像へ適用しておく（同 314行）。高さもその適用後の画像から取るため、
+-- 色調補正などで明るさを変えると変位にも反映される。
+-- 3D変形そのものへ後からフィルタを掛けたい場合は、シーン化など別の手段が要る。
+if apply_following then
+    obj.effect()
+end
+
+local w, h = obj.w, obj.h
+if w <= 0 or h <= 0 then
+    return
+end
+
+local nx = math.max(1, math.floor(div_x))
+local ny = math.max(1, math.floor(div_y))
+
+local gw, gh
+if face_mode == 0 then
+    gw, gh = nx + 1, ny + 1
+else
+    gw, gh = nx, ny
+end
+
+-- 元画像を直接サンプリングする。縮小描画のアンチエイリアス／面積平均による
+-- 格子位置のずれを避け、オブジェクトの透明度・座標・描画設定にも依存させない。
+-- getpixelのキャッシュはこの呼び出しで更新し、以降は同じ画像から読む。
+local previous_culling = obj.getoption("culling")
+local source_data, source_w, source_h
+local map_w, map_h = w, h
+local use_external_map = map_source ~= 0
+if use_external_map then
+    source_data, source_w, source_h = obj.getpixeldata("object", "rgba")
+    if not source_data then
+        error("元画像の保存に失敗しました")
+    end
+    local loaded
+    if map_source == 1 then
+        loaded = obj.load("layer", map_layer, true)
+    elseif map_source == 2 then
+        loaded = type(map_file) == "string" and #map_file > 0 and obj.load("image", map_file)
+    elseif map_source == 3 then
+        loaded = type(map_file) == "string" and #map_file > 0 and obj.load("movie", map_file, obj.time)
+    end
+    if not loaded then
+        obj.putpixeldata("object", source_data, source_w, source_h, "rgba")
+        error("高さマップを読み込めません")
+    end
+    map_w, map_h = obj.w, obj.h
+    if map_w <= 0 or map_h <= 0 then
+        obj.putpixeldata("object", source_data, source_w, source_h, "rgba")
+        error("高さマップのサイズが不正です")
+    end
+end
+obj.pixeloption("get", "object")
+local lum, alp = {}, {}
+local sample_ok, sample_error = pcall(function()
+for j = 0, gh - 1 do
+    local y
+    if face_mode == 0 then
+        y = math.floor(j / ny * (h - 1) + 0.5)
+    else
+        y = math.min(h - 1, math.floor((j + 0.5) / ny * h))
+    end
+    local lrow, arow = {}, {}
+    for i = 0, gw - 1 do
+        local x
+        if face_mode == 0 then
+            x = math.floor(i / nx * (w - 1) + 0.5)
+        else
+            x = math.min(w - 1, math.floor((i + 0.5) / nx * w))
+        end
+        local map_x = math.min(map_w - 1, math.floor(x / w * map_w))
+        local map_y = math.min(map_h - 1, math.floor(y / h * map_h))
+        -- "rgb" はアルファを含む4成分（各0〜255）を返す。
+        local r, g, b, a = obj.getpixel(map_x, map_y, "rgb")
+        lrow[i + 1] = (0.299 * r + 0.587 * g + 0.114 * b) / 255
+        arow[i + 1] = a / 255
+    end
+    lum[j + 1], alp[j + 1] = lrow, arow
+end
+end)
+if use_external_map then
+    obj.putpixeldata("object", source_data, source_w, source_h, "rgba")
+    obj.pixeloption("get", "object")
+    for j = 0, gh - 1 do
+        local y = face_mode == 0 and math.floor(j / ny * (h - 1) + 0.5)
+            or math.min(h - 1, math.floor((j + 0.5) / ny * h))
+        for i = 0, gw - 1 do
+            local x = face_mode == 0 and math.floor(i / nx * (w - 1) + 0.5)
+                or math.min(w - 1, math.floor((i + 0.5) / nx * w))
+            local _, _, _, a = obj.getpixel(x, y, "rgb")
+            alp[j + 1][i + 1] = a / 255
+        end
+    end
+end
+if not sample_ok then
+    error(sample_error)
+end
+
+-- 格子上の高さだけをぼかす。画像バッファを広げず、透明色の黒も混ぜない。
+-- ぼかし半径はマップのサンプル間隔単位。小数値はカーネルの重みに反映する。
+if blur > 0 then
+    local radius = math.ceil(blur)
+    local sigma = math.max(blur / 2, 0.1)
+    local weights = {}
+    for k = -radius, radius do
+        weights[k] = math.exp(-k * k / (2 * sigma * sigma))
+    end
+    local sum_lum, sum_alpha = {}, {}
+    for j = 1, gh do
+        sum_lum[j], sum_alpha[j] = {}, {}
+        for i = 1, gw do
+            local l, a = 0, 0
+            for k = -radius, radius do
+                local x = math.max(1, math.min(gw, i + k))
+                local weight = weights[k] * alp[j][x]
+                l = l + lum[j][x] * weight
+                a = a + weight
+            end
+            sum_lum[j][i], sum_alpha[j][i] = l, a
+        end
+    end
+    for j = 1, gh do
+        for i = 1, gw do
+            local l, a = 0, 0
+            for k = -radius, radius do
+                local y = math.max(1, math.min(gh, j + k))
+                l = l + sum_lum[y][i] * weights[k]
+                a = a + sum_alpha[y][i] * weights[k]
+            end
+            lum[j][i] = a > 0 and l / a or base / 100
+        end
+    end
+end
+
+local base_n = base / 100
+local function to_z(l)
+    return (base_n - l) * strength
+end
+
+local ALPHA_TH = 8 / 255
+local hw, hh = w / 2, h / 2
+local polys = {}
+local walls = {}
+
+if face_mode == 0 then
+    for j = 1, ny do
+        local y0 = (j - 1) / ny * h - hh
+        local y1 = j / ny * h - hh
+        local v0 = (j - 1) / ny * h
+        local v1 = j / ny * h
+        for i = 1, nx do
+            local x0 = (i - 1) / nx * w - hw
+            local x1 = i / nx * w - hw
+            local u0 = (i - 1) / nx * w
+            local u1 = i / nx * w
+
+            local a00, a10 = alp[j][i], alp[j][i + 1]
+            local a11, a01 = alp[j + 1][i + 1], alp[j + 1][i]
+            local skip = skip_transparent
+                and a00 < ALPHA_TH and a10 < ALPHA_TH
+                and a11 < ALPHA_TH and a01 < ALPHA_TH
+
+            if not skip then
+                local z00 = (a00 < ALPHA_TH) and 0 or to_z(lum[j][i])
+                local z10 = (a10 < ALPHA_TH) and 0 or to_z(lum[j][i + 1])
+                local z11 = (a11 < ALPHA_TH) and 0 or to_z(lum[j + 1][i + 1])
+                local z01 = (a01 < ALPHA_TH) and 0 or to_z(lum[j + 1][i])
+                -- 非平面の四角形はAPIの保証外なので、同じ対角線で2三角形に分ける。
+                local v00 = {x0, y0, z00, u0 / w, v0 / h}
+                local v10 = {x1, y0, z10, u1 / w, v0 / h}
+                local v11 = {x1, y1, z11, u1 / w, v1 / h}
+                local v01 = {x0, y1, z01, u0 / w, v1 / h}
+                polys[#polys + 1] = v00
+                polys[#polys + 1] = v10
+                polys[#polys + 1] = v11
+                polys[#polys + 1] = v00
+                polys[#polys + 1] = v11
+                polys[#polys + 1] = v01
+            end
+        end
+    end
+else
+    for j = 1, ny do
+        local y0 = (j - 1) / ny * h - hh
+        local y1 = j / ny * h - hh
+        local v0 = (j - 1) / ny * h
+        local v1 = j / ny * h
+        for i = 1, nx do
+            local x0 = (i - 1) / nx * w - hw
+            local x1 = i / nx * w - hw
+            local u0 = (i - 1) / nx * w
+            local u1 = i / nx * w
+
+            local z = to_z(lum[j][i])
+            local a = alp[j][i]
+            local cell_hidden = skip_transparent and a < ALPHA_TH
+
+            if not cell_hidden then
+                polys[#polys + 1] = {
+                    x0, y0, z,  x1, y0, z,  x1, y1, z,  x0, y1, z,
+                    u0, v0,  u1, v0,  u1, v1,  u0, v1,
+                }
+            end
+
+            if face_mode == 2 then
+                if i < nx then
+                    local z2 = to_z(lum[j][i + 1])
+                    local a2 = alp[j][i + 1]
+                    local wall_skip = skip_transparent and (a < ALPHA_TH or a2 < ALPHA_TH)
+                    if math.abs(z - z2) > 0.5 and not wall_skip then
+                        local ue = (z < z2) and (u1 - 0.5) or (u1 + 0.5)
+                        walls[#walls + 1] = {
+                            x1, y0, z,  x1, y1, z,  x1, y1, z2,  x1, y0, z2,
+                            ue, v0,  ue, v1,  ue, v1,  ue, v0,
+                        }
+                    end
+                end
+                if j < ny then
+                    local z3 = to_z(lum[j + 1][i])
+                    local a3 = alp[j + 1][i]
+                    local wall_skip = skip_transparent and (a < ALPHA_TH or a3 < ALPHA_TH)
+                    if math.abs(z - z3) > 0.5 and not wall_skip then
+                        local ve = (z < z3) and (v1 - 0.5) or (v1 + 0.5)
+                        walls[#walls + 1] = {
+                            x0, y1, z,  x1, y1, z,  x1, y1, z3,  x0, y1, z3,
+                            u0, ve,  u1, ve,  u1, ve,  u0, ve,
+                        }
+                    end
+                end
+            end
+        end
+    end
+end
+
+local function draw_mesh()
+    obj.setoption("culling", culling and 1 or 0)
+    if #polys > 0 then
+        if face_mode == 0 then
+            obj.drawpoly(polys, 3)
+        else
+            obj.drawpoly(polys)
+        end
+    end
+    if #walls > 0 then
+        obj.setoption("culling", 0)
+        obj.drawpoly(walls)
+    end
+    if #polys == 0 and #walls == 0 then
+        obj.setoption("draw_state", true)
+    end
+end
+
+local draw_ok, draw_error = pcall(draw_mesh)
+obj.setoption("culling", previous_culling)
+if not draw_ok then
+    error(draw_error)
+end

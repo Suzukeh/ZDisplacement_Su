@@ -1,0 +1,193 @@
+{
+  "id": "Suzuke.ZDisplacement_Su",
+  "name": "Z変位_Su",
+  "type": "スクリプト",
+  "summary": "写真・動画の深度をAIで推定し、メッシュをZ方向へ変形して立体化する",
+  "description": "https://raw.githubusercontent.com/Suzukeh/ZDisplacement_Su/main/README.md",
+  "author": "Suzuke",
+  "repoURL": "https://github.com/Suzukeh/ZDisplacement_Su",
+  "latest-version": "v1.0.0",
+  "licenses": [
+    {
+      "type": "MIT",
+      "isCustom": false,
+      "copyrights": [
+        {
+          "years": "2026",
+          "holder": "Suzuke"
+        }
+      ],
+      "licenseBody": null
+    }
+  ],
+  "tags": [
+    "3D",
+    "AI",
+    "深度マップ",
+    "立体化"
+  ],
+  "dependencies": [],
+  "images": [
+    {
+      "thumbnail": "./image/Suzuke.ZDisplacement_Su_thumbnail.webp",
+      "infoImg": [
+        "./image/Suzuke.ZDisplacement_Su_preview.webp"
+      ]
+    }
+  ],
+  "installer": {
+    "source": {
+      "github": {
+        "owner": "Suzukeh",
+        "repo": "ZDisplacement_Su",
+        "pattern": "^ZDisplacement_Su-v.*\\.zip$"
+      }
+    },
+    "install": [
+      {
+        "action": "download"
+      },
+      {
+        "action": "extract"
+      },
+      {
+        "action": "copy",
+        "from": "{tmp}/Plugin/ZDisplacement_Su/depth_map_su.aux2",
+        "to": "{pluginsDir}/ZDisplacement_Su"
+      },
+      {
+        "action": "copy",
+        "from": "{tmp}/Plugin/ZDisplacement_Su/depth_map_worker.exe",
+        "to": "{pluginsDir}/ZDisplacement_Su"
+      },
+      {
+        "action": "copy",
+        "from": "{tmp}/Plugin/ZDisplacement_Su/models/depth-anything-v2-small.onnx",
+        "to": "{pluginsDir}/ZDisplacement_Su/models"
+      },
+      {
+        "action": "copy",
+        "from": "{tmp}/Plugin/ZDisplacement_Su/README.md",
+        "to": "{pluginsDir}/ZDisplacement_Su"
+      },
+      {
+        "action": "copy",
+        "from": "{tmp}/Plugin/ZDisplacement_Su/LICENSE",
+        "to": "{pluginsDir}/ZDisplacement_Su"
+      },
+      {
+        "action": "copy",
+        "from": "{tmp}/Plugin/ZDisplacement_Su/THIRD_PARTY_LICENSES.md",
+        "to": "{pluginsDir}/ZDisplacement_Su"
+      },
+      {
+        "action": "copy",
+        "from": "{tmp}/Plugin/ZDisplacement_Su/licenses/Apache-2.0.txt",
+        "to": "{pluginsDir}/ZDisplacement_Su/licenses"
+      },
+      {
+        "action": "copy",
+        "from": "{tmp}/Plugin/ZDisplacement_Su/licenses/onnxruntime-LICENSE.txt",
+        "to": "{pluginsDir}/ZDisplacement_Su/licenses"
+      },
+      {
+        "action": "copy",
+        "from": "{tmp}/Plugin/ZDisplacement_Su/licenses/onnxruntime-ThirdPartyNotices.txt",
+        "to": "{pluginsDir}/ZDisplacement_Su/licenses"
+      },
+      {
+        "action": "copy",
+        "from": "{tmp}/Plugin/ZDisplacement_Su/licenses/rust-crates.txt",
+        "to": "{pluginsDir}/ZDisplacement_Su/licenses"
+      },
+      {
+        "action": "copy",
+        "from": "{tmp}/Script/Z変位_Su.anm2",
+        "to": "{scriptsDir}/ZDisplacement_Su"
+      },
+      {
+        "action": "copy",
+        "from": "{tmp}/Script/深度マップ_Su.obj2",
+        "to": "{scriptsDir}/ZDisplacement_Su"
+      }
+    ],
+    "uninstall": [
+      {
+        "action": "delete",
+        "path": "{pluginsDir}/ZDisplacement_Su/depth_map_su.aux2"
+      },
+      {
+        "action": "delete",
+        "path": "{pluginsDir}/ZDisplacement_Su/depth_map_worker.exe"
+      },
+      {
+        "action": "delete",
+        "path": "{pluginsDir}/ZDisplacement_Su/models/depth-anything-v2-small.onnx"
+      },
+      {
+        "action": "delete",
+        "path": "{pluginsDir}/ZDisplacement_Su/README.md"
+      },
+      {
+        "action": "delete",
+        "path": "{pluginsDir}/ZDisplacement_Su/LICENSE"
+      },
+      {
+        "action": "delete",
+        "path": "{pluginsDir}/ZDisplacement_Su/THIRD_PARTY_LICENSES.md"
+      },
+      {
+        "action": "delete",
+        "path": "{pluginsDir}/ZDisplacement_Su/licenses/Apache-2.0.txt"
+      },
+      {
+        "action": "delete",
+        "path": "{pluginsDir}/ZDisplacement_Su/licenses/onnxruntime-LICENSE.txt"
+      },
+      {
+        "action": "delete",
+        "path": "{pluginsDir}/ZDisplacement_Su/licenses/onnxruntime-ThirdPartyNotices.txt"
+      },
+      {
+        "action": "delete",
+        "path": "{pluginsDir}/ZDisplacement_Su/licenses/rust-crates.txt"
+      },
+      {
+        "action": "delete",
+        "path": "{scriptsDir}/ZDisplacement_Su/Z変位_Su.anm2"
+      },
+      {
+        "action": "delete",
+        "path": "{scriptsDir}/ZDisplacement_Su/深度マップ_Su.obj2"
+      }
+    ]
+  },
+  "version": [
+    {
+      "version": "v1.0.0",
+      "release_date": "2026-11-20",
+      "file": [
+        {
+          "path": "{pluginsDir}/ZDisplacement_Su/depth_map_su.aux2",
+          "XXH3_128": "d351ede724f1a64da62fd11a3c076dd5"
+        },
+        {
+          "path": "{pluginsDir}/ZDisplacement_Su/depth_map_worker.exe",
+          "XXH3_128": "14ce7a498c2fbed8f613b1c98a43a640"
+        },
+        {
+          "path": "{pluginsDir}/ZDisplacement_Su/models/depth-anything-v2-small.onnx",
+          "XXH3_128": "7f2f31286627d08cb6f49dee43138779"
+        },
+        {
+          "path": "{scriptsDir}/ZDisplacement_Su/Z変位_Su.anm2",
+          "XXH3_128": "d133d87ce98101830977de0dea555430"
+        },
+        {
+          "path": "{scriptsDir}/ZDisplacement_Su/深度マップ_Su.obj2",
+          "XXH3_128": "95cf818ea9ae302e33e82b1faeeb8374"
+        }
+      ]
+    }
+  ]
+}

@@ -2,7 +2,7 @@
 
   py -3 tools/simulate_catalog_install.py <AviUtl2のフォルダー> [--uninstall]
 
-catalog/Suzuke.DepthMap_Su.json の installer をそのまま解釈する。
+catalog/Suzuke.ZDisplacement_Su.json の installer をそのまま解釈する。
 {pluginsDir}=<root>/data/Plugin、{scriptsDir}=<root>/data/Script とみなす。
 """
 from __future__ import annotations
@@ -17,8 +17,8 @@ def main() -> int:
     parser.add_argument("aviutl2", type=Path)
     parser.add_argument("--uninstall", action="store_true")
     args = parser.parse_args()
-    entry = json.loads((ROOT / "catalog" / "Suzuke.DepthMap_Su.json").read_text(encoding="utf-8"))
-    archive = ROOT / "dist" / f"DepthMap_Su-{entry['latest-version']}.zip"
+    entry = json.loads((ROOT / "catalog" / "Suzuke.ZDisplacement_Su.json").read_text(encoding="utf-8"))
+    archive = ROOT / "dist" / f"ZDisplacement_Su-{entry['latest-version']}.zip"
     data = args.aviutl2 / "data"
     with tempfile.TemporaryDirectory() as temp:
         names = {"{pluginsDir}": str(data / "Plugin"), "{scriptsDir}": str(data / "Script"), "{tmp}": temp}
