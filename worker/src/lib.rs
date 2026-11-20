@@ -350,6 +350,8 @@ impl OnnxDepth {
             .unwrap_or(4);
         let environment = ort::environment::init()
             .with_name("depth_map_worker")
+            // ONNX Runtime の利用状況送信（テレメトリ）を明示的に無効にする。画像も外部へ送らない。
+            .with_telemetry(false)
             .build()
             .map_err(|e| anyhow::anyhow!("ONNX Runtime を初期化できません: {e}"))?;
         let session = ort::session::Session::builder(&environment)

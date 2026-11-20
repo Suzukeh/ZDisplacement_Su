@@ -54,3 +54,12 @@ Windowsでは、読み手が開いている瞬間のファイル置き換えが�
 - 29.97fps・300フレームの動画: 取得フレームが元動画と全地点で一致。`深度マップ_Su` が0〜299の14地点で正しい番号を表示。
 - `Z変位_Su` の別レイヤー／画像ファイル／動画ファイル参照を実描画。マップの透明度100でも参照が効く。
 - Rustワーカー: 検証用本体で取得→推論→保存→配置まで完走。旧設定（Pythonワーカー）からの自動切り替えを確認。
+- 保存フォルダーのパスに `/` と `\` が混在すると、AviUtl2 の画像読み込みが 0x8007007B で失敗し、マップが透明になった（それを参照する `Z変位_Su` も何も描かない）。プラグイン側（`folder_value`）と obj2 側の両方で `\` にそろえるよう修正し、混在パスでも描画されることを確認。
+- カタログの導入手順（`tools/simulate_catalog_install.py`）で新しい本体へ導入し、設定ファイル無しで同梱のワーカーとモデルが使われ、解析→配置まで完走することを確認。アンインストールで11ファイルすべて削除。
+
+## 配布とカタログ
+
+- `tools/build_release.py` が配布zip（`dist/DepthMap_Su-v<版>.zip`）と `catalog/*.json`（XXH3_128 入り）を同時に作る。モデルはSHA-256を照合して同梱する。
+- `tools/gen_rust_licenses.py` が `licenses/rust-crates.txt` を `Cargo.lock` から作る。依存を変えたら再実行する。
+- ONNX Runtime のライセンス文書（`licenses/onnxruntime-*.txt`）は PyPI の公式 `onnxruntime` 1.31.0 wheel から取得した（GitHub の `microsoft/onnxruntime` は2026-11時点で参照できなかった）。`ort` を更新してORTの版が変わったら差し替える。
+- 登録手順は `catalog/registration.md`。

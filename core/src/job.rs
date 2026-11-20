@@ -203,21 +203,28 @@ impl ProjectData {
     }
 }
 
-/// パスをそのまま設定値にする。改行を含む値は設定行を壊すので拒否する。
+/// 配置するマップの設定値。保存フォルダーは [`folder_value`] で整える。
 pub fn map_items(map: &SavedMap) -> Result<Vec<(&'static str, String)>> {
     map.result.validate(&map.job, true)?;
-    let folder = map.result.output_dir.to_string_lossy().into_owned();
-    ensure!(
-        !folder.contains(['\r', '\n']),
-        "保存先のパスに改行が含まれています"
-    );
     Ok(vec![
-        ("保存フォルダー", folder),
+        ("保存フォルダー", folder_value(&map.result.output_dir)?),
         ("解析FPS", fps_value(map.result.fps_num, map.result.fps_den)),
         ("解析フレーム数", map.result.frame_count.to_string()),
         ("再生速度[%]", "100".into()),
         ("開始位置[秒]", "0".into()),
     ])
+}
+
+/// obj2 の「保存フォルダー」に入れる値。AviUtl2 の画像読み込みは `/` と `\` が混在した
+/// パスで失敗する（0x8007007B、2026-11-20 実機）ため `\` にそろえる。
+/// 改行を含む値は設定行を壊すので拒否する。
+pub fn folder_value(path: &Path) -> Result<String> {
+    let folder = path.to_string_lossy().replace('/', "\\");
+    ensure!(
+        !folder.contains(['\r', '\n']),
+        "保存先のパスに改行が含まれています"
+    );
+    Ok(folder)
 }
 
 /// 解析FPSは分数のまま渡す。小数へ丸めると長時間・29.97fpsで1フレームずれる。

@@ -1,36 +1,33 @@
 # Third-party licenses
 
-## Bundled in the release binaries
+The release package (`DepthMap_Su-v*.zip`) contains the following third-party
+software and data. Full license texts are in the [`licenses/`](licenses/) folder,
+which is installed next to the plugin (`Plugin/DepthMap_Su/licenses/`).
 
-`depth_map_worker.exe` statically links **ONNX Runtime 1.31** (MIT License,
-© Microsoft Corporation, <https://github.com/microsoft/onnxruntime>) through the
-`ort` / `ort-sys` crates, which download the prebuilt static libraries at build time.
+| Component | Where | License | Full text |
+|---|---|---|---|
+| ONNX Runtime 1.31.0 (© Microsoft Corporation), statically linked through the `ort` / `ort-sys` crates | `depth_map_worker.exe` | MIT | `licenses/onnxruntime-LICENSE.txt` |
+| Components bundled in ONNX Runtime (protobuf, Abseil, Eigen, ONNX, flatbuffers, …) | `depth_map_worker.exe` | various (see notices) | `licenses/onnxruntime-ThirdPartyNotices.txt` |
+| Depth Anything V2 Small, ONNX export by `onnx-community` | `models/depth-anything-v2-small.onnx` (unmodified) | Apache-2.0 | `licenses/Apache-2.0.txt` |
+| Rust crates (226), including egui / eframe / winit / image / serde | `depth_map_su.aux2`, `depth_map_worker.exe` | MIT / Apache-2.0 / BSD / Zlib / … | `licenses/rust-crates.txt` |
+| Fonts embedded by egui (Hack, Noto Emoji, Ubuntu Light, emoji-icon-font) | `depth_map_su.aux2` | MIT / OFL-1.1 / Ubuntu Font Licence | `licenses/rust-crates.txt` (`epaint_default_fonts`) |
 
-The release binaries include the following Rust crates. Full license texts are
-available from each crate's repository or <https://crates.io/>.
+Sources:
 
-| Crate | Version | License |
-|---|---|---|
-| `aviutl2` / `aviutl2-sys` / `aviutl2-eframe` | 0.50.0 | MIT |
-| `eframe` / `egui` | 0.36.2 | MIT OR Apache-2.0 |
-| `winit` | 0.30.13 | Apache-2.0 |
-| `ort` / `ort-sys` | 2.0.0-rc.15 | MIT OR Apache-2.0 |
-| `ndarray` | 0.17.2 | MIT OR Apache-2.0 |
-| `image` | 0.25.10 | MIT OR Apache-2.0 |
-| `png` | 0.18.1 | MIT OR Apache-2.0 |
-| `serde` / `serde_json` | 1.0.x | MIT OR Apache-2.0 |
-| `sha2` | 0.10.9 | MIT OR Apache-2.0 |
-| `anyhow` | 1.0.104 | MIT OR Apache-2.0 |
-| `tracing` | 0.1.44 | MIT |
+- ONNX Runtime license files were taken from the official `onnxruntime` 1.31.0
+  wheel published by Microsoft on PyPI. Eigen (MPL-2.0) source code is available
+  at <https://gitlab.com/libeigen/eigen>.
+- Model: <https://huggingface.co/onnx-community/depth-anything-v2-small>
+  (base model <https://huggingface.co/depth-anything/Depth-Anything-V2-Small>, Apache-2.0).
+  The Base / Large variants of Depth Anything V2 are CC BY-NC 4.0 and are not used.
+- `licenses/rust-crates.txt` is generated from `Cargo.lock` by
+  `tools/gen_rust_licenses.py`. Crates licensed "MIT OR Apache-2.0" that do not ship
+  a license file are used under Apache-2.0.
 
-Transitive dependencies are pinned in `Cargo.lock`; their licenses are included
-in each crate's source distribution.
+ONNX Runtime telemetry is disabled by the worker (`with_telemetry(false)`).
 
 ## Not bundled
 
-- **Depth Anything V2 Small** (ONNX export by `onnx-community`), Apache-2.0.
-  Users download it separately. <https://huggingface.co/onnx-community/depth-anything-v2-small>
-  The Base / Large variants of Depth Anything V2 are CC BY-NC 4.0 and are not
-  suitable for commercial use.
-- **Microsoft Visual C++ Redistributable** (required by the ONNX Runtime static
-  libraries). Users install it from Microsoft.
+- **Microsoft Visual C++ Redistributable (x64)**, required by the ONNX Runtime static
+  libraries. Users install it from Microsoft.
+- **DirectML.dll** is loaded from Windows (System32); it is not shipped.

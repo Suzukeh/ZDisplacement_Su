@@ -1,0 +1,162 @@
+"""配布zipとAviUtl2カタログ用データを作る（開発用。利用者の実行環境には不要）。
+
+  py -3 tools/build_release.py --model <depth-anything-v2-small.onnx> [--skip-build]
+
+1. `cargo build --release` で .aux2 と推論ワーカーを作る（--skip-build で省略）
+2. build/pkg/ に配布構成を組み、dist/DepthMap_Su-v<版>.zip を作る
+3. 導入先ファイルの XXH3_128 を計算し、catalog/ の JSON（確認用・index用・GUI貼り付け用）を書く
+
+モデルは同梱するが、リポジトリには入れない（99MB）。SHA-256 を照合してから詰める。
+必要なもの: Rust、Python 3、`xxhash`（pip）。
+"""
+from __future__ import annotations
+import argparse, datetime, hashlib, json, shutil, subprocess, sys, tomllib, zipfile
+from pathlib import Path
+
+import xxhash
+
+ROOT = Path(__file__).resolve().parents[1]
+BUILD = ROOT / "build" / "pkg"
+DIST = ROOT / "dist"
+CATALOG = ROOT / "catalog"
+PACKAGE_ID = "Suzuke.DepthMap_Su"
+MODEL_FILE = "depth-anything-v2-small.onnx"
+MODEL_SHA256 = "afb6a5c28f3b6bf1618c6e43f02073ef9dfdc70e937502d51603e57b0a1df10c"
+PLUGIN_DIR = "Plugin/DepthMap_Su"
+SCRIPT_DIR = "Script"
+
+# zip内のパス -> カタログでの導入先
+INSTALL = {
+    f"{PLUGIN_DIR}/depth_map_su.aux2": "{pluginsDir}/DepthMap_Su",
+    f"{PLUGIN_DIR}/depth_map_worker.exe": "{pluginsDir}/DepthMap_Su",
+    f"{PLUGIN_DIR}/models/{MODEL_FILE}": "{pluginsDir}/DepthMap_Su/models",
+    f"{PLUGIN_DIR}/README.md": "{pluginsDir}/DepthMap_Su",
+    f"{PLUGIN_DIR}/LICENSE": "{pluginsDir}/DepthMap_Su",
+    f"{PLUGIN_DIR}/THIRD_PARTY_LICENSES.md": "{pluginsDir}/DepthMap_Su",
+    f"{PLUGIN_DIR}/licenses/Apache-2.0.txt": "{pluginsDir}/DepthMap_Su/licenses",
+    f"{PLUGIN_DIR}/licenses/onnxruntime-LICENSE.txt": "{pluginsDir}/DepthMap_Su/licenses",
+    f"{PLUGIN_DIR}/licenses/onnxruntime-ThirdPartyNotices.txt": "{pluginsDir}/DepthMap_Su/licenses",
+    f"{PLUGIN_DIR}/licenses/rust-crates.txt": "{pluginsDir}/DepthMap_Su/licenses",
+    f"{SCRIPT_DIR}/深度マップ_Su.obj2": "{scriptsDir}/DepthMap_Su",
+}
+# 更新判定に使う主要ファイル（ライセンス文書は除く）
+HASHED = [
+    f"{PLUGIN_DIR}/depth_map_su.aux2",
+    f"{PLUGIN_DIR}/depth_map_worker.exe",
+    f"{PLUGIN_DIR}/models/{MODEL_FILE}",
+    f"{SCRIPT_DIR}/深度マップ_Su.obj2",
+]
+
+
+def sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def catalog_path(zip_path: str) -> str:
+    return INSTALL[zip_path] + "/" + zip_path.rsplit("/", 1)[1]
+
+
+def entry(version: str, hashes: dict[str, str], notes: dict) -> dict:
+    install = [{"action": "download"}, {"action": "extract"}]
+    install += [{"action": "copy", "from": "{tmp}/" + src, "to": dst} for src, dst in INSTALL.items()]
+    uninstall = [{"action": "delete", "path": catalog_path(src)} for src in INSTALL]
+    return {
+        "id": PACKAGE_ID,
+        "name": "深度マップ_Su",
+        "type": "汎用プラグイン",
+        "summary": notes["summary"],
+        "description": "https://raw.githubusercontent.com/Suzukeh/DepthMap_Su/main/README.md",
+        "author": "Suzuke",
+        "repoURL": "https://github.com/Suzukeh/DepthMap_Su",
+        "latest-version": version,
+        "licenses": [{"type": "MIT", "isCustom": False,
+                      "copyrights": [{"years": "2026", "holder": "Suzuke"}], "licenseBody": None}],
+        "tags": notes["tags"],
+        "dependencies": [],
+        "images": [{"thumbnail": f"./image/{PACKAGE_ID}_thumbnail.webp",
+                    "infoImg": [f"./image/{PACKAGE_ID}_preview.webp"]}],
+        "installer": {
+            "source": {"github": {"owner": "Suzukeh", "repo": "DepthMap_Su",
+                                  "pattern": "^DepthMap_Su-v.*\\.zip$"}},
+            "install": install,
+            "uninstall": uninstall,
+        },
+        "version": [{
+            "version": version,
+            "release_date": datetime.date.today().isoformat(),
+            "file": [{"path": catalog_path(p), "XXH3_128": hashes[p]} for p in HASHED],
+        }],
+    }
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--model", required=True, type=Path)
+    parser.add_argument("--skip-build", action="store_true")
+    args = parser.parse_args()
+    version = "v" + tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))["workspace"]["package"]["version"]
+    if sha256(args.model) != MODEL_SHA256:
+        raise SystemExit(f"モデルのSHA-256が一致しません: {args.model}")
+    if not args.skip_build:
+        subprocess.run(["cargo", "build", "--release", "--locked",
+                        "-p", "depth-map-su", "-p", "depth-map-worker"], cwd=ROOT, check=True)
+    release = ROOT / "target" / "release"
+    aux = release / "depth_map_su.dll"
+    if b"selftest_plan" in aux.read_bytes():
+        raise SystemExit("検証用（selftest）ビルドです。配布ビルドで作り直してください")
+
+    if BUILD.exists():
+        shutil.rmtree(BUILD)
+    sources = {
+        f"{PLUGIN_DIR}/depth_map_su.aux2": aux,
+        f"{PLUGIN_DIR}/depth_map_worker.exe": release / "depth_map_worker.exe",
+        f"{PLUGIN_DIR}/models/{MODEL_FILE}": args.model,
+        f"{PLUGIN_DIR}/README.md": ROOT / "README.md",
+        f"{PLUGIN_DIR}/LICENSE": ROOT / "LICENSE",
+        f"{PLUGIN_DIR}/THIRD_PARTY_LICENSES.md": ROOT / "THIRD_PARTY_LICENSES.md",
+        f"{SCRIPT_DIR}/深度マップ_Su.obj2": ROOT / "Script" / "深度マップ_Su.obj2",
+    }
+    for name in ("Apache-2.0.txt", "onnxruntime-LICENSE.txt",
+                 "onnxruntime-ThirdPartyNotices.txt", "rust-crates.txt"):
+        sources[f"{PLUGIN_DIR}/licenses/{name}"] = ROOT / "licenses" / name
+    assert set(sources) == set(INSTALL), "INSTALL と配布物の一覧が一致しません"
+    for target, source in sources.items():
+        destination = BUILD / target
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, destination)
+
+    DIST.mkdir(exist_ok=True)
+    archive = DIST / f"DepthMap_Su-{version}.zip"
+    archive.unlink(missing_ok=True)
+    with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as zf:
+        for path in sorted(BUILD.rglob("*")):
+            arcname = path.relative_to(BUILD).as_posix()
+            if path.is_dir():
+                zf.write(path, arcname + "/", compress_type=zipfile.ZIP_STORED)
+            else:
+                zf.write(path, arcname)
+    hashes = {p: xxhash.xxh3_128_hexdigest((BUILD / p).read_bytes()) for p in HASHED}
+
+    notes = json.loads((CATALOG / "notes.json").read_text(encoding="utf-8"))
+    data = entry(version, hashes, notes)
+    CATALOG.mkdir(exist_ok=True)
+    dump = lambda value: json.dumps(value, ensure_ascii=False, indent=2) + "\n"
+    (CATALOG / f"{PACKAGE_ID}.json").write_text(dump(data), encoding="utf-8")
+    (CATALOG / f"{PACKAGE_ID}.index.json").write_text(dump([data]), encoding="utf-8")
+    # カタログアプリの新規登録画面は空の direct を下地にするため、null で打ち消す（3DGS_Suで確認済み）。
+    gui = json.loads(json.dumps(data))
+    gui["installer"]["source"]["direct"] = None
+    (CATALOG / f"{PACKAGE_ID}.gui-import.json").write_text(dump([gui]), encoding="utf-8")
+
+    print(f"{archive.relative_to(ROOT)}  {archive.stat().st_size:,} bytes  sha256={sha256(archive)}")
+    for path, value in hashes.items():
+        print(f"  {path}: {value}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

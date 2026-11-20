@@ -118,3 +118,12 @@ fn unknown_project_version_is_not_silently_overwritten() {
     let text = serde_json::to_string(&ProjectData::default()).unwrap();
     assert!(ProjectData::parse(&text).is_ok());
 }
+
+/// AviUtl2 の画像読み込みは `/` と `\` が混在したパスで失敗する（0x8007007B）。
+/// 保存先を `D:/maps` のように入力しても、obj2 へ渡す値は `\` にそろえる。
+#[test]
+fn folder_value_uses_backslashes_only() {
+    let value = folder_value(&PathBuf::from("D:/maps").join("map-1").join("depth")).unwrap();
+    assert_eq!(value, r"D:\maps\map-1\depth");
+    assert!(folder_value(&PathBuf::from("D:/a\nb")).is_err());
+}

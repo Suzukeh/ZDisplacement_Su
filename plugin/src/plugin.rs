@@ -96,8 +96,15 @@ impl GenericPlugin for DepthMapPlugin {
                 .worker
                 .extension()
                 .is_some_and(|ext| ext.eq_ignore_ascii_case("py"));
-        if outdated && let Some(folder) = module_folder() {
-            settings.worker = folder.join(crate::job::WORKER_FILE);
+        if let Some(folder) = module_folder() {
+            if outdated {
+                settings.worker = folder.join(crate::job::WORKER_FILE);
+            }
+            // 指定のモデルが無ければ、配布物に同梱したモデル（models/）を使う。
+            let bundled = folder.join("models").join(crate::job::DEFAULT_MODEL_FILE);
+            if !settings.model.is_file() && bundled.is_file() {
+                settings.model = bundled;
+            }
         }
         let app = Arc::new(Mutex::new(crate::gui::DepthApp::new(
             directory.clone(),

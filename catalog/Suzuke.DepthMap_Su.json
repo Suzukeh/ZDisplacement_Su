@@ -1,0 +1,179 @@
+{
+  "id": "Suzuke.DepthMap_Su",
+  "name": "深度マップ_Su",
+  "type": "汎用プラグイン",
+  "summary": "写真・動画の深度をAIで推定・保存し、Z変位_Suの高さマップにする",
+  "description": "https://raw.githubusercontent.com/Suzukeh/DepthMap_Su/main/README.md",
+  "author": "Suzuke",
+  "repoURL": "https://github.com/Suzukeh/DepthMap_Su",
+  "latest-version": "v1.0.0",
+  "licenses": [
+    {
+      "type": "MIT",
+      "isCustom": false,
+      "copyrights": [
+        {
+          "years": "2026",
+          "holder": "Suzuke"
+        }
+      ],
+      "licenseBody": null
+    }
+  ],
+  "tags": [
+    "AI",
+    "深度マップ",
+    "3D"
+  ],
+  "dependencies": [],
+  "images": [
+    {
+      "thumbnail": "./image/Suzuke.DepthMap_Su_thumbnail.webp",
+      "infoImg": [
+        "./image/Suzuke.DepthMap_Su_preview.webp"
+      ]
+    }
+  ],
+  "installer": {
+    "source": {
+      "github": {
+        "owner": "Suzukeh",
+        "repo": "DepthMap_Su",
+        "pattern": "^DepthMap_Su-v.*\\.zip$"
+      }
+    },
+    "install": [
+      {
+        "action": "download"
+      },
+      {
+        "action": "extract"
+      },
+      {
+        "action": "copy",
+        "from": "{tmp}/Plugin/DepthMap_Su/depth_map_su.aux2",
+        "to": "{pluginsDir}/DepthMap_Su"
+      },
+      {
+        "action": "copy",
+        "from": "{tmp}/Plugin/DepthMap_Su/depth_map_worker.exe",
+        "to": "{pluginsDir}/DepthMap_Su"
+      },
+      {
+        "action": "copy",
+        "from": "{tmp}/Plugin/DepthMap_Su/models/depth-anything-v2-small.onnx",
+        "to": "{pluginsDir}/DepthMap_Su/models"
+      },
+      {
+        "action": "copy",
+        "from": "{tmp}/Plugin/DepthMap_Su/README.md",
+        "to": "{pluginsDir}/DepthMap_Su"
+      },
+      {
+        "action": "copy",
+        "from": "{tmp}/Plugin/DepthMap_Su/LICENSE",
+        "to": "{pluginsDir}/DepthMap_Su"
+      },
+      {
+        "action": "copy",
+        "from": "{tmp}/Plugin/DepthMap_Su/THIRD_PARTY_LICENSES.md",
+        "to": "{pluginsDir}/DepthMap_Su"
+      },
+      {
+        "action": "copy",
+        "from": "{tmp}/Plugin/DepthMap_Su/licenses/Apache-2.0.txt",
+        "to": "{pluginsDir}/DepthMap_Su/licenses"
+      },
+      {
+        "action": "copy",
+        "from": "{tmp}/Plugin/DepthMap_Su/licenses/onnxruntime-LICENSE.txt",
+        "to": "{pluginsDir}/DepthMap_Su/licenses"
+      },
+      {
+        "action": "copy",
+        "from": "{tmp}/Plugin/DepthMap_Su/licenses/onnxruntime-ThirdPartyNotices.txt",
+        "to": "{pluginsDir}/DepthMap_Su/licenses"
+      },
+      {
+        "action": "copy",
+        "from": "{tmp}/Plugin/DepthMap_Su/licenses/rust-crates.txt",
+        "to": "{pluginsDir}/DepthMap_Su/licenses"
+      },
+      {
+        "action": "copy",
+        "from": "{tmp}/Script/深度マップ_Su.obj2",
+        "to": "{scriptsDir}/DepthMap_Su"
+      }
+    ],
+    "uninstall": [
+      {
+        "action": "delete",
+        "path": "{pluginsDir}/DepthMap_Su/depth_map_su.aux2"
+      },
+      {
+        "action": "delete",
+        "path": "{pluginsDir}/DepthMap_Su/depth_map_worker.exe"
+      },
+      {
+        "action": "delete",
+        "path": "{pluginsDir}/DepthMap_Su/models/depth-anything-v2-small.onnx"
+      },
+      {
+        "action": "delete",
+        "path": "{pluginsDir}/DepthMap_Su/README.md"
+      },
+      {
+        "action": "delete",
+        "path": "{pluginsDir}/DepthMap_Su/LICENSE"
+      },
+      {
+        "action": "delete",
+        "path": "{pluginsDir}/DepthMap_Su/THIRD_PARTY_LICENSES.md"
+      },
+      {
+        "action": "delete",
+        "path": "{pluginsDir}/DepthMap_Su/licenses/Apache-2.0.txt"
+      },
+      {
+        "action": "delete",
+        "path": "{pluginsDir}/DepthMap_Su/licenses/onnxruntime-LICENSE.txt"
+      },
+      {
+        "action": "delete",
+        "path": "{pluginsDir}/DepthMap_Su/licenses/onnxruntime-ThirdPartyNotices.txt"
+      },
+      {
+        "action": "delete",
+        "path": "{pluginsDir}/DepthMap_Su/licenses/rust-crates.txt"
+      },
+      {
+        "action": "delete",
+        "path": "{scriptsDir}/DepthMap_Su/深度マップ_Su.obj2"
+      }
+    ]
+  },
+  "version": [
+    {
+      "version": "v1.0.0",
+      "release_date": "2026-11-20",
+      "file": [
+        {
+          "path": "{pluginsDir}/DepthMap_Su/depth_map_su.aux2",
+          "XXH3_128": "8716bd7cb20a97fb47047f0da6663002"
+        },
+        {
+          "path": "{pluginsDir}/DepthMap_Su/depth_map_worker.exe",
+          "XXH3_128": "5f21898e1181142bebe0d571eb7efcbc"
+        },
+        {
+          "path": "{pluginsDir}/DepthMap_Su/models/depth-anything-v2-small.onnx",
+          "XXH3_128": "7f2f31286627d08cb6f49dee43138779"
+        },
+        {
+          "path": "{scriptsDir}/DepthMap_Su/深度マップ_Su.obj2",
+          "XXH3_128": "95cf818ea9ae302e33e82b1faeeb8374"
+        }
+      ]
+    }
+  ]
+}

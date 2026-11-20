@@ -33,6 +33,8 @@ local count = math.max(1, math.floor(frames))
 local seconds = start + obj.time * speed / 100
 local frame = math.floor(seconds * rate + 1e-7)
 frame = math.max(0, math.min(count - 1, frame))
+-- AviUtl2 の画像読み込みは / と \ の混在で失敗する（0x8007007B）。手入力のパスも \ にそろえる。
+folder = folder:gsub("/", "\\")
 local separator = "\\"
 if folder:sub(-1) == "/" or folder:sub(-1) == "\\" then
     separator = ""

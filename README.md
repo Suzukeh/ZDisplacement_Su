@@ -8,38 +8,39 @@ AviUtl2 で、写真・動画の奥行き（深度）をAIで推定して保存�
 - `depth_map_worker.exe`（推論ワーカー）… ONNX Runtime で深度推定を行う単体の実行ファイル。プラグインが起動します。
 - `深度マップ_Su.obj2`（カスタムオブジェクト）… 保存済みPNG連番を時間に合わせて読み込みます。**再生中に推論はしません。**
 
-Pythonなどの追加ランタイムは不要です。
+Pythonなどの追加ランタイムは不要です。深度推定モデル（Depth Anything V2 Small）も同梱しています。
+画像や解析結果を外部へ送信しません（ONNX Runtime のテレメトリも無効にしています）。
+
+![デモ](catalog/images/Suzuke.DepthMap_Su_preview.webp)
 
 ## 必要なもの
 
-- AviUtl2 2.1.14 以降（Windows 10 1903 以降 / x64）
+- AviUtl2 2.1.14 以降（Windows 10 1903 以降 / 11, 64bit）
 - Microsoft Visual C++ 再頒布可能パッケージ（x64）
   多くのPCには導入済みです。無い場合は解析開始時にプラグイン画面で案内が出ます。
   <https://aka.ms/vs/17/release/vc_redist.x64.exe>
-- 深度推定モデル（下記）
-- 立体化に使う場合は `Z変位_Su.anm2`
-
-### モデルの入手
-
-[onnx-community/depth-anything-v2-small](https://huggingface.co/onnx-community/depth-anything-v2-small)
-の `onnx/model.onnx`（99,060,839 bytes）をダウンロードし、次の名前で置きます。
-
-```
-%LOCALAPPDATA%\DepthMap_Su\models\depth-anything-v2-small.onnx
-```
-
-SHA-256: `afb6a5c28f3b6bf1618c6e43f02073ef9dfdc70e937502d51603e57b0a1df10c`
-
-Depth Anything V2 **Small** は Apache-2.0 です（Base / Large は非商用ライセンスなので注意）。
-別の場所に置いた場合は、プラグイン画面の「実行環境と保存先」でパスを指定してください。
+- 立体化に使う場合は [`Z変位_Su.anm2`](https://github.com/Suzukeh/suzuke_aviutl_scripts)
 
 ## 導入
 
-1. `depth_map_su.aux2` と `depth_map_worker.exe` を同じフォルダー（例: `data/Plugin/DepthMap_Su/`）に置きます。
-2. `深度マップ_Su.obj2` を `data/Script/` 以下（例: `data/Script/Suzuke/`）に置きます。
-3. AviUtl2 を起動し、「スクリプト・プラグインの追加」ダイアログで**信頼して使用する**を選びます。
+配布zipを展開し、フォルダー構成のままコピーします（AviUtl2 カタログからも導入できます）。
 
-設定は `%LOCALAPPDATA%\DepthMap_Su\settings.json` に保存されます。
+| zip内 | コピー先 |
+|---|---|
+| `Plugin/DepthMap_Su/`（aux2・exe・`models/`・`licenses/`） | `data/Plugin/DepthMap_Su/` |
+| `Script/深度マップ_Su.obj2` | `data/Script/` 以下（例: `data/Script/DepthMap_Su/`） |
+
+AviUtl2 を起動し、「スクリプト・プラグインの追加」ダイアログで**信頼して使用する**を選びます。
+
+設定は `%LOCALAPPDATA%\DepthMap_Su\settings.json` に保存されます。推論ワーカーとモデルは、
+未設定ならプラグインと同じフォルダーの `depth_map_worker.exe` と `models/depth-anything-v2-small.onnx` を使います。
+
+### モデルについて
+
+同梱のモデルは [onnx-community/depth-anything-v2-small](https://huggingface.co/onnx-community/depth-anything-v2-small)
+の `onnx/model.onnx`（99,060,839 bytes、SHA-256 `afb6a5c28f3b6bf1618c6e43f02073ef9dfdc70e937502d51603e57b0a1df10c`）です。
+Depth Anything V2 **Small** は Apache-2.0 です（Base / Large は非商用ライセンスのため使っていません）。
+別のモデルを使う場合は、プラグイン画面の「実行環境と保存先」でパスを指定してください。
 
 ## 使い方
 
@@ -96,10 +97,14 @@ cargo test --release -p depth-map-worker real_model
 ```
 
 成果物は `target/release/depth_map_su.dll`（`depth_map_su.aux2` に改名）と `target/release/depth_map_worker.exe` です。
-構成と検証の記録は [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) にあります。
+配布zipとカタログ用データは `py -3 tools/build_release.py --model <モデル>` で作ります（Python と `xxhash` が必要。開発時のみ）。
+同梱するRustクレートのライセンス全文は `py -3 tools/gen_rust_licenses.py` で更新します。
+構成と検証の記録は [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)、カタログ登録の手順は [catalog/registration.md](catalog/registration.md) にあります。
 
 ## ライセンス
 
-MIT（[LICENSE](LICENSE)）。同梱・利用しているサードパーティは [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) を参照してください。
+MIT（[LICENSE](LICENSE)）。同梱しているサードパーティ（ONNX Runtime、Depth Anything V2 Small、Rustクレート、
+埋め込みフォント）は [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) と [licenses/](licenses/) を参照してください。
+説明画像の写真は CC0 です（[出典](catalog/images/CREDITS.md)）。
 
 スクリプトの一部はAIによって作成されています。問題や改善については私の責任感に従い誠実な対応をするつもりですが、私の能力を超えて対応不能なケースが生じうることをご理解ください。

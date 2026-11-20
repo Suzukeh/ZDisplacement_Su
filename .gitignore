@@ -4,3 +4,5 @@
 *.onnx_data
 *.tmp
 *.log
+/build/
+__pycache__/

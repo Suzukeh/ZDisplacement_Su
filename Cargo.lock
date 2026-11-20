@@ -611,7 +611,7 @@ dependencies = [
 
 [[package]]
 name = "depth-map-core"
-version = "0.2.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "serde",
@@ -621,7 +621,7 @@ dependencies = [
 
 [[package]]
 name = "depth-map-su"
-version = "0.2.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "aviutl2",
@@ -634,7 +634,7 @@ dependencies = [
 
 [[package]]
 name = "depth-map-worker"
-version = "0.2.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "depth-map-core",
