@@ -11,7 +11,7 @@ DirectML.dll は ort クレートがビルド時に target/release へ置く再�
 必要なもの: Rust、Python 3、`xxhash`（pip）。
 """
 from __future__ import annotations
-import argparse, datetime, hashlib, json, shutil, subprocess, sys, tomllib, zipfile
+import argparse, datetime, hashlib, json, os, shutil, subprocess, sys, tomllib, zipfile
 from pathlib import Path
 
 import xxhash
@@ -58,6 +58,20 @@ HASHED = [
     f"{SCRIPT_DIR}/Z変位_Su.anm2",
     f"{SCRIPT_DIR}/深度マップ_Su.obj2",
 ]
+
+
+def build_env() -> dict[str, str]:
+    """配布バイナリに作業者のユーザー名・フォルダーのパスを残さないよう、rustc の
+    --remap-path-prefix で実行時のパスを固定の接頭辞に置き換える。パスは実行環境から組み立て、
+    リポジトリには個人のパスを書かない（.cargo/config.toml は使わない）。"""
+    cargo_home = Path(os.environ.get("CARGO_HOME") or Path.home() / ".cargo")
+    rustup_home = Path(os.environ.get("RUSTUP_HOME") or Path.home() / ".rustup")
+    remaps = [(cargo_home, "/cargo"), (rustup_home, "/rustup"), (ROOT, "/src")]
+    flags = [f"--remap-path-prefix={source}={target}" for source, target in remaps]
+    env = dict(os.environ)
+    # CARGO_ENCODED_RUSTFLAGS は区切りに 0x1f を使うので、パスに空白があっても安全。
+    env["CARGO_ENCODED_RUSTFLAGS"] = "\x1f".join(flags)
+    return env
 
 
 def sha256(path: Path) -> str:
@@ -115,7 +129,8 @@ def main() -> int:
         raise SystemExit(f"モデルのSHA-256が一致しません: {args.model}")
     if not args.skip_build:
         subprocess.run(["cargo", "build", "--release", "--locked",
-                        "-p", "depth-map-su", "-p", "depth-map-worker"], cwd=ROOT, check=True)
+                        "-p", "depth-map-su", "-p", "depth-map-worker"], cwd=ROOT, check=True,
+                       env=build_env())
     release = ROOT / "target" / "release"
     aux = release / "depth_map_su.dll"
     if b"selftest_plan" in aux.read_bytes():

@@ -122,6 +122,7 @@ CPUへ切り替わり、状態表示と `fallback_reason` に記録された。�
 - `DirectML.dll` はビルドで `target/release/` に置かれるものを、SHA-256を照合して同梱する（NuGet `Microsoft.AI.DirectML` 1.15.4 と同一）。
   `licenses/DirectML-*.txt` は同じパッケージの `LICENSE.txt` と `ThirdPartyNotices.txt`。更新判定のハッシュにもDLLを含める。
 - ONNX Runtime のライセンス文書（`licenses/onnxruntime-*.txt`）は PyPI の公式 `onnxruntime` 1.31.0 wheel から取得した（GitHub の `microsoft/onnxruntime` は2026-11時点で参照できなかった）。`ort` を更新してORTの版が変わったら差し替える。
+- 配布ビルドは `build_release.py` が rustc の `--remap-path-prefix` でCargoホーム・rustupホーム・リポジトリのパスを `/cargo`・`/rustup`・`/src` に置き換えてからビルドする（Windowsのユーザー名を含む絶対パスをバイナリに残さない）。パスは実行環境から組み立て、`.cargo/config.toml` には書かない。
 - 登録手順は `catalog/registration.md`。
 
 ## Z変位_Su（`Script/Z変位_Su.anm2`）の設計と検証
