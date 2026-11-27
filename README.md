@@ -9,9 +9,9 @@ AviUtl2 で、画像や動画の明るさ・奥行きを高さとして使い、
 深度マップ_Su で作ったマップを Z変位_Su の「高さマップ」に指定すると、写真や動画から奥行きのある立体的な映像を作れます。
 Z変位_Su だけでも、元画像の明るさを高さにして使えます。
 
-深度推定モデル（Depth Anything V2 Small）も同梱しています。画像や解析結果を外部へ送信しません（ONNX Runtime のテレメトリも無効にしています）。
+深度推定モデル（Depth Anything V2 Small）も同梱しています。本ソフトは画像や解析結果を送信しません（ONNX Runtime のテレメトリも無効にしています）。ただし、GPU使用時に使う Microsoft DirectML は、Microsoft の規約に基づいて診断情報を送る場合があります。
 
-![デモ](catalog/images/Suzuke.ZDisplacement_Su_preview.webp)
+![デモ](https://raw.githubusercontent.com/Suzukeh/ZDisplacement_Su/main/catalog/images/Suzuke.ZDisplacement_Su_preview.webp)
 
 ## 必要なもの
 
@@ -90,6 +90,10 @@ Z変位_Su だけを使う場合は `Z変位_Su.anm2` だけを `data/Script` �
    編集メニューの `深度マップ_Su\選択を解析` からも実行できます。画面を閉じていても解析は進みます。
 3. 完了すると保存先に `depth_000000.png` 形式の連番ができ、同じ開始位置・長さの `深度マップ_Su` オブジェクトが配置されます（「解析完了時にマップを配置」がONのとき）。
 
+![プラグイン画面「深度マップ_Su」。解析のボタン、状態表示、実行環境と保存先、CPUとGPUの選択](https://raw.githubusercontent.com/Suzukeh/ZDisplacement_Su/main/docs/images/depth-plugin.png)
+
+プラグイン画面。上に解析対象と「解析して保存」、中央に状態表示、「実行環境と保存先」を開くとパスと解析に使う装置（CPU / GPU）を確認・変更できます。表示しているパスは撮影用の導入先です。
+
 ### 解析に使う装置（CPU / GPU）
 
 プラグイン画面の「実行環境と保存先」を開き、「解析に使う装置」で **CPU**（既定）か **GPU（DirectML）** を選びます。
@@ -114,6 +118,11 @@ CPUとGPUの出力は計算誤差の範囲でわずかに異なります（上�
 
 1. 元のオブジェクトに `Z変位_Su` を追加し、「高さマップ」を**別レイヤー**、「高さマップのレイヤー」を `深度マップ_Su` の配置先レイヤーにします。
 2. マップ自体を映したくないときは、`深度マップ_Su` オブジェクトの標準描画で**透明度を100**にします。透明でも `Z変位_Su` からの参照は効きます。
+
+![深度マップで立体化した石像と庭園を斜めから映した AviUtl2 のプレビュー出力](https://raw.githubusercontent.com/Suzukeh/ZDisplacement_Su/main/docs/images/zdisplacement-result.png)
+
+立体化した結果の例（AviUtl2 のプレビュー出力）。1枚の写真が、手前の石像と奥の庭園で高さの違うメッシュになり、回転すると見え方がずれます。
+設定は、`Z変位_Su` が強さ350・分割数192×108・連続面・基準60・マップぼかし4・高さマップ=別レイヤー、標準描画がX 150・Y 50・拡大率136・Y軸回転-10です。元の写真は1920×1278です（出典は [CREDITS.md](catalog/images/CREDITS.md)）。
 
 ### 状態表示（動画には出ません）
 

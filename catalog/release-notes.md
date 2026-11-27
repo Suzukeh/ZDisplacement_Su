@@ -32,7 +32,7 @@
 - 深度は相対値です。実際の距離ではありません
 - 解析時間の目安は 640×360 で1フレームあたり、CPUが約0.5秒、GPU（GeForce RTX 2070 での実測）が約0.17秒です
 - 同梱の `DirectML.dll` は Microsoft のソフトウェアライセンス条項に従います（Windows 上でのみ使用可）
-- 画像や解析結果を外部へ送信しません。ONNX Runtime のテレメトリも無効にしています
+- 本ソフトは画像や解析結果を送信しません（ONNX Runtime のテレメトリも無効にしています）。ただし、GPU使用時に使う Microsoft DirectML は、Microsoft の規約に基づいて診断情報を送る場合があります
 - 以前の単体版 `深度マップ_Su` の設定（`%LOCALAPPDATA%\DepthMap_Su`）はそのまま引き継がれます
 
 詳しくは [README](https://github.com/Suzukeh/ZDisplacement_Su#readme) を参照してください。
