@@ -4,11 +4,13 @@
 //! 推論エンジン（ONNX Runtime）を `DepthModel` に閉じ込め、それ以外（入力検証・正規化・
 //! ファイル書き出し・中止）はモデル無しでテストできるようにしている。
 use anyhow::{Context, Result, bail, ensure};
+pub use depth_map_core::job::Device;
 use depth_map_core::job::JobSpec;
 use image::{ImageBuffer, Luma, RgbImage, imageops::FilterType};
 use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 /// ImageNet の平均・標準偏差（Depth Anything V2 の前処理）。
@@ -25,6 +27,83 @@ pub const EXIT_CANCELLED: i32 = 2;
 /// 1枚のRGB画像から、同じサイズの相対深度（大きいほど手前）を返す。
 pub trait DepthModel {
     fn infer(&mut self, image: &RgbImage) -> Result<ImageBuffer<Luma<f32>, Vec<f32>>>;
+    /// 推論に使っている装置（result.json の device_used）。
+    fn device_used(&self) -> Device {
+        Device::Cpu
+    }
+    /// GPUから CPU へ切り替えた場合の理由。
+    fn fallback_reason(&self) -> Option<&str> {
+        None
+    }
+}
+
+/// CPUへ切り替えたことを progress.json の message で知らせる文言。
+const FALLBACK_NOTICE: &str = "GPUを使えないためCPUで解析中";
+
+/// エラー理由を result.json に残せる形にする。ONNX Runtime が返すWindowsのエラー文は
+/// ANSI（日本語環境ではCP932）なので、文字化けする位置より前だけを使う。
+pub fn clean_reason(text: &str) -> String {
+    let readable = text.split('\u{FFFD}').next().unwrap_or("").trim();
+    let mut end = readable.len().min(500);
+    while !readable.is_char_boundary(end) {
+        end -= 1;
+    }
+    readable[..end].to_string()
+}
+
+/// GPUを指定されたときに、読み込みや推論の失敗を CPU で引き継ぐ。
+/// `load` は指定装置のモデルを作る（テストでは偽モデルに差し替える）。
+pub struct FallbackModel<F> {
+    load: F,
+    model: Box<dyn DepthModel>,
+    device: Device,
+    reason: Option<String>,
+}
+
+impl<F: FnMut(Device) -> Result<Box<dyn DepthModel>>> FallbackModel<F> {
+    pub fn new(requested: Device, mut load: F) -> Result<Self> {
+        let (model, device, reason) = match load(requested) {
+            Ok(model) => (model, requested, None),
+            Err(error) if requested == Device::Gpu => {
+                let reason = report_fallback(&error);
+                (load(Device::Cpu)?, Device::Cpu, Some(reason))
+            }
+            Err(error) => return Err(error),
+        };
+        Ok(Self {
+            load,
+            model,
+            device,
+            reason,
+        })
+    }
+}
+
+fn report_fallback(error: &anyhow::Error) -> String {
+    let reason = clean_reason(&format!("{error:#}"));
+    eprintln!("depth worker: {FALLBACK_NOTICE}: {reason}");
+    reason
+}
+
+impl<F: FnMut(Device) -> Result<Box<dyn DepthModel>>> DepthModel for FallbackModel<F> {
+    fn infer(&mut self, image: &RgbImage) -> Result<ImageBuffer<Luma<f32>, Vec<f32>>> {
+        match self.model.infer(image) {
+            Err(error) if self.device == Device::Gpu => {
+                // 同じフレームを CPU でやり直し、以降も CPU で続ける。
+                self.reason = Some(report_fallback(&error));
+                self.model = (self.load)(Device::Cpu)?;
+                self.device = Device::Cpu;
+                self.model.infer(image)
+            }
+            result => result,
+        }
+    }
+    fn device_used(&self) -> Device {
+        self.device
+    }
+    fn fallback_reason(&self) -> Option<&str> {
+        self.reason.as_deref()
+    }
 }
 
 /// 入力画像をモデル入力（NCHW, f32, 正規化済み）へ変換する。
@@ -285,7 +364,8 @@ pub fn run(job: &Job, model: &mut dyn DepthModel) -> Result<Outcome> {
             bytes.extend_from_slice(&value.to_le_bytes());
         }
         std::fs::write(job.raw_path(index), bytes)?;
-        job.progress("running", "inference", index + 1, "")?;
+        let notice = model.fallback_reason().map_or("", |_| FALLBACK_NOTICE);
+        job.progress("running", "inference", index + 1, notice)?;
     }
     ensure!(low.is_finite(), "model produced no finite depth values");
     let (width, height) = size.context("フレームがありません")?;
@@ -304,20 +384,25 @@ pub fn run(job: &Job, model: &mut dyn DepthModel) -> Result<Outcome> {
         let _ = std::fs::remove_file(job.raw_path(index));
     }
     let _ = std::fs::remove_dir(job.directory.join("raw"));
-    let result = serde_json::json!({
+    let mut result = serde_json::json!({
         "version": 1, "status": "completed",
         "output_dir": job.spec.output_dir, "frame_count": total,
         "fps_num": job.spec.fps_num, "fps_den": job.spec.fps_den,
         "width": width, "height": height, "source_hash": job.spec.source_hash,
         "model_sha256": file_sha256(&job.spec.model_path)?,
         "normalization_min": low, "normalization_max": high,
+        "device_used": model.device_used(),
     });
+    if let Some(reason) = model.fallback_reason() {
+        result["fallback_reason"] = reason.into();
+    }
     write_atomic(
         &job.directory.join("result.json"),
         serde_json::to_vec(&result)?.as_slice(),
         Duration::from_secs(5),
     )?;
-    job.progress("completed", "completed", total, "")?;
+    let notice = model.fallback_reason().map_or("", |_| FALLBACK_NOTICE);
+    job.progress("completed", "completed", total, notice)?;
     Ok(Outcome::Completed)
 }
 
@@ -335,29 +420,98 @@ pub fn file_sha256(path: &Path) -> Result<String> {
     Ok(format!("{:x}", hasher.finalize()))
 }
 
-/// ONNX Runtime（CPU）で動く Depth Anything V2 系モデル。
+/// ONNX Runtime（CPU または DirectML）で動く Depth Anything V2 系モデル。
 pub struct OnnxDepth {
     session: ort::session::Session,
     width: u32,
     height: u32,
+    device: Device,
+}
+
+/// DirectML のアダプター番号を固定する環境変数（検証用）。存在しない番号を指定すると
+/// GPUの初期化が失敗するので、CPUへの切り替えを再現できる。
+pub const DML_DEVICE_ENV: &str = "DEPTH_MAP_DML_DEVICE_ID";
+
+/// `device` のモデルを作る。`dml_device` が無ければ、高性能側のGPUを選ぶ。
+pub fn load_onnx(
+    path: &Path,
+    device: Device,
+    dml_device: Option<i32>,
+) -> Result<Box<dyn DepthModel>> {
+    Ok(match device {
+        Device::Cpu => Box::new(OnnxDepth::load(path)?),
+        Device::Gpu => Box::new(OnnxDepth::load_gpu(path, dml_device)?),
+    })
+}
+
+/// プロセスで共有する ONNX Runtime の environment。2つ目は作れないため、
+/// GPUから CPU へ切り替えるときも同じものを使う。
+fn environment() -> Result<&'static ort::environment::Environment> {
+    static ENVIRONMENT: OnceLock<std::result::Result<ort::environment::Environment, String>> =
+        OnceLock::new();
+    ENVIRONMENT
+        .get_or_init(|| {
+            ort::environment::init()
+                .with_name("depth_map_worker")
+                // ONNX Runtime の利用状況送信（テレメトリ）を明示的に無効にする。画像も外部へ送らない。
+                .with_telemetry(false)
+                .build()
+                .map_err(|e| e.to_string())
+        })
+        .as_ref()
+        .map_err(|e| anyhow::anyhow!("ONNX Runtime を初期化できません: {e}"))
+}
+
+/// DirectML 実行プロバイダー。登録に失敗したら黙って CPU で動かさず、エラーにする。
+fn directml(device_id: Option<i32>) -> ort::ep::ExecutionProviderDispatch {
+    use ort::ep::directml::{DirectML, PerformancePreference};
+    let provider = match device_id {
+        Some(id) => DirectML::default().with_device_id(id),
+        // 内蔵GPUと外部GPUがあるPCでは、高性能側を使う。
+        None => {
+            DirectML::default().with_performance_preference(PerformancePreference::HighPerformance)
+        }
+    };
+    provider.build().error_on_failure()
 }
 
 impl OnnxDepth {
+    /// CPUで推論するモデル。
     pub fn load(path: &Path) -> Result<Self> {
+        Self::build(path, None)
+    }
+
+    /// DirectML（GPU）で推論するモデル。
+    pub fn load_gpu(path: &Path, device_id: Option<i32>) -> Result<Self> {
+        Self::build(path, Some(directml(device_id)))
+    }
+
+    fn build(path: &Path, gpu: Option<ort::ep::ExecutionProviderDispatch>) -> Result<Self> {
         ensure!(path.is_file(), "model not found: {}", path.display());
         let threads = std::thread::available_parallelism()
             .map(|n| n.get())
             .unwrap_or(4);
-        let environment = ort::environment::init()
-            .with_name("depth_map_worker")
-            // ONNX Runtime の利用状況送信（テレメトリ）を明示的に無効にする。画像も外部へ送らない。
-            .with_telemetry(false)
-            .build()
-            .map_err(|e| anyhow::anyhow!("ONNX Runtime を初期化できません: {e}"))?;
-        let session = ort::session::Session::builder(&environment)
+        let environment = environment()?;
+        let mut builder = ort::session::Session::builder(environment)
             .map_err(|e| anyhow::anyhow!("ONNX Runtime を初期化できません: {e}"))?
             .with_intra_threads(threads)
-            .map_err(|e| anyhow::anyhow!("スレッド数を設定できません: {e}"))?
+            .map_err(|e| anyhow::anyhow!("スレッド数を設定できません: {e}"))?;
+        let device = if gpu.is_some() {
+            Device::Gpu
+        } else {
+            Device::Cpu
+        };
+        if let Some(provider) = gpu {
+            // DirectML はメモリパターンと並列実行に対応していない。
+            builder = builder
+                .with_memory_pattern(false)
+                .map_err(|e| anyhow::anyhow!("DirectML を設定できません: {e}"))?
+                .with_parallel_execution(false)
+                .map_err(|e| anyhow::anyhow!("DirectML を設定できません: {e}"))?
+                .with_execution_providers([provider])
+                .map_err(|e| anyhow::anyhow!("DirectML を初期化できません: {e}"))?;
+        }
+        let session = builder
             .commit_from_file(path)
             .map_err(|e| anyhow::anyhow!("モデルを読み込めません: {e}"))?;
         // 入力サイズが固定のモデルはその値を、可変（-1）のモデルは既定の518を使う。
@@ -378,11 +532,16 @@ impl OnnxDepth {
             session,
             width,
             height,
+            device,
         })
     }
 }
 
 impl DepthModel for OnnxDepth {
+    fn device_used(&self) -> Device {
+        self.device
+    }
+
     fn infer(&mut self, image: &RgbImage) -> Result<ImageBuffer<Luma<f32>, Vec<f32>>> {
         let tensor = preprocess(image, self.width, self.height);
         let input = ort::value::Tensor::from_array((

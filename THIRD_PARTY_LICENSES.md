@@ -8,6 +8,7 @@ which is installed next to the plugin (`Plugin/ZDisplacement_Su/licenses/`).
 |---|---|---|---|
 | ONNX Runtime 1.31.0 (© Microsoft Corporation), statically linked through the `ort` / `ort-sys` crates | `depth_map_worker.exe` | MIT | `licenses/onnxruntime-LICENSE.txt` |
 | Components bundled in ONNX Runtime (protobuf, Abseil, Eigen, ONNX, flatbuffers, …) | `depth_map_worker.exe` | various (see notices) | `licenses/onnxruntime-ThirdPartyNotices.txt` |
+| DirectML 1.15.4 redistributable (© Microsoft Corporation), unmodified | `DirectML.dll` | Microsoft Software License Terms (not open source) | `licenses/DirectML-LICENSE.txt`, `licenses/DirectML-ThirdPartyNotices.txt` |
 | Depth Anything V2 Small, ONNX export by `onnx-community` | `models/depth-anything-v2-small.onnx` (unmodified) | Apache-2.0 | `licenses/Apache-2.0.txt` |
 | Rust crates (226), including egui / eframe / winit / image / serde | `depth_map_su.aux2`, `depth_map_worker.exe` | MIT / Apache-2.0 / BSD / Zlib / … | `licenses/rust-crates.txt` |
 | Fonts embedded by egui (Hack, Noto Emoji, Ubuntu Light, emoji-icon-font) | `depth_map_su.aux2` | MIT / OFL-1.1 / Ubuntu Font Licence | `licenses/rust-crates.txt` (`epaint_default_fonts`) |
@@ -17,6 +18,13 @@ Sources:
 - ONNX Runtime license files were taken from the official `onnxruntime` 1.31.0
   wheel published by Microsoft on PyPI. Eigen (MPL-2.0) source code is available
   at <https://gitlab.com/libeigen/eigen>.
+- `DirectML.dll` is `bin/x64-win/DirectML.dll` from Microsoft's NuGet package
+  [`Microsoft.AI.DirectML` 1.15.4](https://www.nuget.org/packages/Microsoft.AI.DirectML/1.15.4)
+  (byte-identical to the copy the `ort` build downloads; the release script checks its
+  SHA-256). The license files come from the same package. It is **not** covered by this
+  project's MIT license: it may be used on Windows only and may not be redistributed on
+  its own. Its terms (section 2) state that the software may collect information and
+  send it to Microsoft.
 - Model: <https://huggingface.co/onnx-community/depth-anything-v2-small>
   (base model <https://huggingface.co/depth-anything/Depth-Anything-V2-Small>, Apache-2.0).
   The Base / Large variants of Depth Anything V2 are CC BY-NC 4.0 and are not used.
@@ -30,4 +38,4 @@ ONNX Runtime telemetry is disabled by the worker (`with_telemetry(false)`).
 
 - **Microsoft Visual C++ Redistributable (x64)**, required by the ONNX Runtime static
   libraries. Users install it from Microsoft.
-- **DirectML.dll** is loaded from Windows (System32); it is not shipped.
+- **Direct3D 12 / DXGI** and GPU drivers are part of Windows and the GPU vendor's driver.

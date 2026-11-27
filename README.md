@@ -19,6 +19,8 @@ Z変位_Su だけでも、元画像の明るさを高さにして使えます。
 - 深度マップ_Su を使う場合: Microsoft Visual C++ 再頒布可能パッケージ（x64）
   多くのPCには導入済みです。無い場合は解析開始時にプラグイン画面で案内が出ます。
   <https://aka.ms/vs/17/release/vc_redist.x64.exe>
+- 深度マップ_Su をGPUで解析する場合（任意）: DirectX 12 対応のGPU。CUDA などの追加導入は不要で、
+  GPUが無くてもCPUで解析できます。
 
 ## 導入
 
@@ -26,7 +28,7 @@ AviUtl2 カタログから導入できます。手動で入れる場合は、配
 
 | zip内 | コピー先 |
 |---|---|
-| `Plugin/ZDisplacement_Su/`（aux2・exe・`models/`・`licenses/`） | `data/Plugin/ZDisplacement_Su/` |
+| `Plugin/ZDisplacement_Su/`（aux2・exe・`DirectML.dll`・`models/`・`licenses/`） | `data/Plugin/ZDisplacement_Su/` |
 | `Script/Z変位_Su.anm2`・`Script/深度マップ_Su.obj2` | `data/Script/` 以下（例: `data/Script/ZDisplacement_Su/`） |
 
 AviUtl2 を起動し、「スクリプト・プラグインの追加」ダイアログで**信頼して使用する**を選びます。
@@ -34,6 +36,7 @@ Z変位_Su だけを使う場合は `Z変位_Su.anm2` だけを `data/Script` �
 
 深度マップ_Su の設定は `%LOCALAPPDATA%\DepthMap_Su\settings.json` に保存されます（旧 `深度マップ_Su` 単体版の設定をそのまま引き継ぎます）。
 推論ワーカーとモデルは、未設定ならプラグインと同じフォルダーの `depth_map_worker.exe` と `models/depth-anything-v2-small.onnx` を使います。
+`DirectML.dll` は `depth_map_worker.exe` と同じフォルダーに置いたままにしてください。
 
 ## Z変位_Su の使い方
 
@@ -87,6 +90,26 @@ Z変位_Su だけを使う場合は `Z変位_Su.anm2` だけを `data/Script` �
    編集メニューの `深度マップ_Su\選択を解析` からも実行できます。画面を閉じていても解析は進みます。
 3. 完了すると保存先に `depth_000000.png` 形式の連番ができ、同じ開始位置・長さの `深度マップ_Su` オブジェクトが配置されます（「解析完了時にマップを配置」がONのとき）。
 
+### 解析に使う装置（CPU / GPU）
+
+プラグイン画面の「実行環境と保存先」を開き、「解析に使う装置」で **CPU**（既定）か **GPU（DirectML）** を選びます。
+選択は「設定を保存」か「解析して保存」で `settings.json` に残ります。
+
+- GPUの初期化や推論に失敗した場合は、**CPUへ自動で切り替えて解析を続けます**。切り替えたことはプラグイン画面の状態表示に出ます（映像には出ません）。理由は保存先の `result.json` の `fallback_reason` に記録します。
+- 解析完了時の状態表示に、実際に使った装置が出ます。`result.json` の `device_used`（`cpu` / `gpu`）でも確認できます。
+- GPUが複数あるPCでは、Windows が高性能と判定した側を使います。GPUの番号を指定する項目はありません。
+
+実測（GeForce RTX 2070 と16スレッドのCPU、640×360の300フレーム。フレーム取得の時間は含まず、解析のみ）:
+
+| 装置 | 300フレーム | 1フレームあたり |
+|---|---|---|
+| CPU | 約146秒 | 約0.49秒 |
+| GPU（DirectML） | 約52秒 | 約0.17秒 |
+
+GPUでの推論そのものは1フレーム約0.065秒ですが、画像の読み書きと前後処理はCPUで行うため、全体では約2.8倍の差でした。
+最初の1回はGPU側の準備で時間がかかるため、短いクリップでは差が小さくなります。
+CPUとGPUの出力は計算誤差の範囲でわずかに異なります（上の300フレームで、8bitの階調差は平均0.0002、最大1）。
+
 ### Z変位_Su と組み合わせる
 
 1. 元のオブジェクトに `Z変位_Su` を追加し、「高さマップ」を**別レイヤー**、「高さマップのレイヤー」を `深度マップ_Su` の配置先レイヤーにします。
@@ -121,6 +144,7 @@ Z変位_Su だけを使う場合は `Z変位_Su.anm2` だけを `data/Script` �
 の `onnx/model.onnx`（99,060,839 bytes、SHA-256 `afb6a5c28f3b6bf1618c6e43f02073ef9dfdc70e937502d51603e57b0a1df10c`）です。
 Depth Anything V2 **Small** は Apache-2.0 です（Base / Large は非商用ライセンスのため使っていません）。
 別のモデルを使う場合は、プラグイン画面の「実行環境と保存先」でパスを指定してください。
+GPUでの動作を確認しているのは同梱モデルだけです。
 
 ## 制約・注意
 
@@ -137,7 +161,9 @@ Depth Anything V2 **Small** は Apache-2.0 です（Base / Large は非商用ラ
 
 - 深度は**相対値**です。実際の距離ではありません。`Z変位_Su` の「基準」「強さ」で見た目を調整してください。
 - 静止画用モデルをフレームごとに使うため、動画では奥行きが揺れることがあります。正規化はクリップ全体で共通の範囲を使い、明るさの揺れだけは抑えています。
-- 解析はCPU推論です。目安は 640×360 で1フレーム約0.5秒（300フレームで約2.5分、フレーム取得を含めると約3.5分）。
+- 解析の目安は、CPU（既定）が 640×360 で1フレーム約0.5秒（300フレームで約2.5分、フレーム取得を含めると約3.5分）。GPUは上の「解析に使う装置」を参照してください。速さはPCの構成で変わります。
+- GPUでの解析は GeForce RTX 2070 と Windows 11 でのみ確認しています。AMD・Intel のGPU、Windows 10 の実機では未確認です。
+- GPUドライバーの異常などでワーカーのプロセス自体が落ちた場合は、自動では切り替わりません。装置をCPUにして解析し直してください。
 - 動画の読み込みは AviUtl2 側の入力プラグイン（L-SMASH Works 等）に依存します。
 - 「追加効果を含めて解析」はグループ制御の追加効果を含みません（AviUtl2 SDK の仕様）。
 - 出力はRGB8のグレースケールPNG（白=手前）です。
@@ -151,12 +177,12 @@ AviUtl2 2.1.14 で確認しています。動画ファイル出力、異なる�
 
 Z変位_Su は `Script/Z変位_Su.anm2` だけで動作し、ビルドは不要です。
 深度マップ_Su のプラグインとワーカーには Rust（stable, x86_64-pc-windows-msvc）が必要です。ONNX Runtime 1.31 の静的ライブラリは
-初回ビルド時に `ort` クレートが自動で取得します。
+初回ビルド時に `ort` クレートが自動で取得します。同時に `DirectML.dll` が `target/release/` にコピーされます。
 
 ```
 cargo build --release -p depth-map-su -p depth-map-worker
 cargo test --workspace
-# 実モデルでの推論テスト（任意）
+# 実モデルでの推論テスト（任意。GPUがあればCPUとの一致も確認）
 set DEPTH_MAP_MODEL=%LOCALAPPDATA%\DepthMap_Su\models\depth-anything-v2-small.onnx
 cargo test --release -p depth-map-worker real_model
 # Z変位_Su のLuaJIT回帰テスト（AviUtl2 本体のフォルダーを指定）
@@ -164,14 +190,18 @@ set AVIUTL2_DIR=<AviUtl2のフォルダー>
 py -3 tests/z_displacement/test_script.py
 ```
 
-成果物は `target/release/depth_map_su.dll`（`depth_map_su.aux2` に改名）と `target/release/depth_map_worker.exe` です。
+成果物は `target/release/depth_map_su.dll`（`depth_map_su.aux2` に改名）、`target/release/depth_map_worker.exe`、
+`target/release/DirectML.dll`（exeと同じフォルダーに置く）です。
 配布zipとカタログ用データは `py -3 tools/build_release.py --model <モデル>` で作ります（Python と `xxhash` が必要。開発時のみ）。
 同梱するRustクレートのライセンス全文は `py -3 tools/gen_rust_licenses.py` で更新します。
 構成と検証の記録は [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)、カタログ登録の手順は [catalog/registration.md](catalog/registration.md) にあります。
 
 ## ライセンス
 
-MIT（[LICENSE](LICENSE)）。同梱しているサードパーティ（ONNX Runtime、Depth Anything V2 Small、Rustクレート、
+MIT（[LICENSE](LICENSE)）。同梱している `DirectML.dll` は MIT ではなく、Microsoft のソフトウェアライセンス条項に従います
+（[licenses/DirectML-LICENSE.txt](licenses/DirectML-LICENSE.txt)。Windows 上でのみ使用でき、単体での再配布はできません。
+条項には、ソフトウェアが情報を収集して Microsoft へ送信する場合があると記載されています）。
+同梱しているサードパーティ（ONNX Runtime、DirectML、Depth Anything V2 Small、Rustクレート、
 埋め込みフォント）は [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) と [licenses/](licenses/) を参照してください。
 説明画像の写真は CC0 です（[出典](catalog/images/CREDITS.md)）。
 

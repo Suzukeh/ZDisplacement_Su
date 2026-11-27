@@ -1,7 +1,7 @@
 //! 解析ジョブのUI。保存済みマップの再生にはこのUIも推論器も関与しない。
 use crate::{
     host::{self, Target},
-    job::{JobSpec, SavedMap, Settings, WorkerResult, packed_rgba},
+    job::{Device, JobSpec, SavedMap, Settings, WorkerResult, packed_rgba},
     plugin::{self, Command, DIRTY, EDIT, GENERATION, SHUTDOWN},
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -181,7 +181,8 @@ impl DepthApp {
             .cache_root
             .join(format!("map-{stamp}-{serial}"));
         fs::create_dir_all(directory.join("input"))?;
-        let spec = JobSpec::new(&target.source, &directory, self.settings.model.clone())?;
+        let mut spec = JobSpec::new(&target.source, &directory, self.settings.model.clone())?;
+        spec.device = self.settings.device;
         fs::write(
             directory.join("job.json"),
             serde_json::to_vec_pretty(&spec)?,
@@ -408,14 +409,20 @@ impl DepthApp {
             Ok(Some(map)) => {
                 self.active = None;
                 let path = map.result.output_dir.display().to_string();
+                let device = map.result.device_note();
                 if let Ok(mut data) = plugin::data().lock() {
                     data.maps.push(map);
                 }
-                self.status = format!("解析完了: {path}");
-                if self.auto_place
-                    && let Err(error) = self.place()
-                {
-                    self.status = format!("解析は完了。配置は未完了: {error:#}");
+                self.status = format!("解析完了（{device}）: {path}");
+                if self.auto_place {
+                    // 配置の成否で表示が置き換わるため、使った装置を付け直す。
+                    match self.place() {
+                        Ok(()) => self.status = format!("{}（{device}）", self.status),
+                        Err(error) => {
+                            self.status =
+                                format!("解析は完了（{device}）。配置は未完了: {error:#}");
+                        }
+                    }
                 }
                 let _ = EDIT.call_edit_section(|section| section.set_edited_state());
             }
@@ -481,6 +488,12 @@ impl DepthApp {
                     path_edit(ui, "推論ワーカー（depth_map_worker.exe）", &mut self.settings.worker);
                     path_edit(ui, "ONNXモデル", &mut self.settings.model);
                     path_edit(ui, "保存先フォルダー", &mut self.settings.cache_root);
+                    ui.label("解析に使う装置");
+                    ui.horizontal(|ui| {
+                        ui.radio_value(&mut self.settings.device, Device::Cpu, "CPU");
+                        ui.radio_value(&mut self.settings.device, Device::Gpu, "GPU（DirectML）");
+                    });
+                    ui.small("GPUを使えない場合は、CPUに切り替えて解析を続けます。");
                     if ui.button("設定を保存").clicked() { match self.save_settings() { Ok(()) => self.status = "設定を保存しました".into(), Err(e) => self.status = format!("{e:#}") } }
                 });
             });

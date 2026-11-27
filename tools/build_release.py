@@ -7,6 +7,7 @@
 3. 導入先ファイルの XXH3_128 を計算し、catalog/ の JSON（確認用・index用・GUI貼り付け用）を書く
 
 モデルは同梱するが、リポジトリには入れない（99MB）。SHA-256 を照合してから詰める。
+DirectML.dll は ort クレートがビルド時に target/release へ置く再頒布版を、SHA-256 を照合して詰める。
 必要なもの: Rust、Python 3、`xxhash`（pip）。
 """
 from __future__ import annotations
@@ -22,6 +23,9 @@ CATALOG = ROOT / "catalog"
 PACKAGE_ID = "Suzuke.ZDisplacement_Su"
 MODEL_FILE = "depth-anything-v2-small.onnx"
 MODEL_SHA256 = "afb6a5c28f3b6bf1618c6e43f02073ef9dfdc70e937502d51603e57b0a1df10c"
+# NuGet `Microsoft.AI.DirectML` 1.15.4 の bin/x64-win/DirectML.dll と同一。ort を更新して
+# 版が変わったら、licenses/DirectML-*.txt と併せて差し替える。
+DIRECTML_SHA256 = "9c9e6d822561c6c41b90e6994b3e8857cf1d66dbfb1e0c4c799c7c89b4e92da1"
 PLUGIN_DIR = "Plugin/ZDisplacement_Su"
 SCRIPT_DIR = "Script"
 PLUGINS = "{pluginsDir}/ZDisplacement_Su"
@@ -31,6 +35,7 @@ SCRIPTS = "{scriptsDir}/ZDisplacement_Su"
 INSTALL = {
     f"{PLUGIN_DIR}/depth_map_su.aux2": PLUGINS,
     f"{PLUGIN_DIR}/depth_map_worker.exe": PLUGINS,
+    f"{PLUGIN_DIR}/DirectML.dll": PLUGINS,
     f"{PLUGIN_DIR}/models/{MODEL_FILE}": PLUGINS + "/models",
     f"{PLUGIN_DIR}/README.md": PLUGINS,
     f"{PLUGIN_DIR}/LICENSE": PLUGINS,
@@ -39,6 +44,8 @@ INSTALL = {
     f"{PLUGIN_DIR}/licenses/onnxruntime-LICENSE.txt": PLUGINS + "/licenses",
     f"{PLUGIN_DIR}/licenses/onnxruntime-ThirdPartyNotices.txt": PLUGINS + "/licenses",
     f"{PLUGIN_DIR}/licenses/rust-crates.txt": PLUGINS + "/licenses",
+    f"{PLUGIN_DIR}/licenses/DirectML-LICENSE.txt": PLUGINS + "/licenses",
+    f"{PLUGIN_DIR}/licenses/DirectML-ThirdPartyNotices.txt": PLUGINS + "/licenses",
     f"{SCRIPT_DIR}/Z変位_Su.anm2": SCRIPTS,
     f"{SCRIPT_DIR}/深度マップ_Su.obj2": SCRIPTS,
 }
@@ -46,6 +53,7 @@ INSTALL = {
 HASHED = [
     f"{PLUGIN_DIR}/depth_map_su.aux2",
     f"{PLUGIN_DIR}/depth_map_worker.exe",
+    f"{PLUGIN_DIR}/DirectML.dll",
     f"{PLUGIN_DIR}/models/{MODEL_FILE}",
     f"{SCRIPT_DIR}/Z変位_Su.anm2",
     f"{SCRIPT_DIR}/深度マップ_Su.obj2",
@@ -112,12 +120,16 @@ def main() -> int:
     aux = release / "depth_map_su.dll"
     if b"selftest_plan" in aux.read_bytes():
         raise SystemExit("検証用（selftest）ビルドです。配布ビルドで作り直してください")
+    directml = release / "DirectML.dll"
+    if sha256(directml) != DIRECTML_SHA256:
+        raise SystemExit(f"DirectML.dll のSHA-256が一致しません: {directml}")
 
     if BUILD.exists():
         shutil.rmtree(BUILD)
     sources = {
         f"{PLUGIN_DIR}/depth_map_su.aux2": aux,
         f"{PLUGIN_DIR}/depth_map_worker.exe": release / "depth_map_worker.exe",
+        f"{PLUGIN_DIR}/DirectML.dll": directml,
         f"{PLUGIN_DIR}/models/{MODEL_FILE}": args.model,
         f"{PLUGIN_DIR}/README.md": ROOT / "README.md",
         f"{PLUGIN_DIR}/LICENSE": ROOT / "LICENSE",
@@ -126,7 +138,8 @@ def main() -> int:
         f"{SCRIPT_DIR}/深度マップ_Su.obj2": ROOT / "Script" / "深度マップ_Su.obj2",
     }
     for name in ("Apache-2.0.txt", "onnxruntime-LICENSE.txt",
-                 "onnxruntime-ThirdPartyNotices.txt", "rust-crates.txt"):
+                 "onnxruntime-ThirdPartyNotices.txt", "rust-crates.txt",
+                 "DirectML-LICENSE.txt", "DirectML-ThirdPartyNotices.txt"):
         sources[f"{PLUGIN_DIR}/licenses/{name}"] = ROOT / "licenses" / name
     assert set(sources) == set(INSTALL), "INSTALL と配布物の一覧が一致しません"
     for target, source in sources.items():

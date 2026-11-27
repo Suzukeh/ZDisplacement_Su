@@ -26,10 +26,11 @@ Cargo のクレート名、`depth_map_su.aux2`、設定フォルダー `%LOCALAP
 
 ジョブフォルダー（`<保存先>/map-<時刻>-<連番>/`）:
 
-- `job.json` … `version`=1, `job_id`, `input_dir`, `output_dir`, `frame_count`, `fps_num`, `fps_den`, `source_start_frame`, `source_snapshot`, `source_hash`, `model_path`（パスは絶対パス）
+- `job.json` … `version`=1, `job_id`, `input_dir`, `output_dir`, `frame_count`, `fps_num`, `fps_den`, `source_start_frame`, `source_snapshot`, `source_hash`, `model_path`（パスは絶対パス）。任意項目 `device`（`cpu` / `gpu`、無ければ `cpu`）
 - `input/frame_000000.png` … プラグインが取得したRGBAフレーム
 - `progress.json` … `status`（running / completed / cancelled / error）, `stage`, `completed_frames`, `total_frames`, `message`。置き換えで更新
-- `result.json` … 完了時のみ。`WorkerResult` の項目に加え `normalization_min` / `normalization_max`
+- `result.json` … 完了時のみ。`WorkerResult` の項目に加え `normalization_min` / `normalization_max`。
+  `device_used`（実際に使った装置）と、GPUからCPUへ切り替えた場合だけの `fallback_reason`。どちらも無い結果はCPUとして読む
 - `cancel.flag` … あればワーカーが中止（終了コード2）
 - `depth/depth_000000.png` … 出力（RGB8グレースケール、白=手前）
 
@@ -45,6 +46,51 @@ Windowsでは、読み手が開いている瞬間のファイル置き換えが�
 - 旧Python版（onnxruntime 1.31 + Pillow）との比較（300フレーム）: 平均差0.19階調、最大2階調。
 
 純Rustの `tract` 0.23 でも同じモデルが動く（出力差は最大1階調）が、1フレーム約1.0秒でONNX Runtimeの約0.43秒より遅いため採用していない。
+
+## GPU（DirectML）
+
+- 設定 `Settings.device`（既定 `cpu`）をプラグインが `job.json` の `device` に渡す。
+- ワーカーの `FallbackModel` が、GPUの読み込み失敗と推論失敗の両方を引き受けてCPUで続ける（失敗したフレームはCPUでやり直す）。
+  CPUへ切り替えた後は `progress.json` の `message` にも通知を残す。
+- `error_on_failure()` を付ける。付けないと、`ort` はEPの登録失敗を無視して黙ってCPUで動く。
+- DirectML EP はメモリパターンと並列実行に非対応なので、両方を無効にする。
+- ONNX Runtime の environment は1プロセスに1つしか作れないため、共有する（作り直すとCPUへの切り替えが失敗した）。
+- 指定が無ければ高性能側のGPUを選ぶ。環境変数 `DEPTH_MAP_DML_DEVICE_ID` でアダプター番号を固定でき、
+  存在しない番号（例 `99`）を指定するとCPUへの切り替えを再現できる。AviUtl2 から起動する場合も環境変数は引き継がれる。
+- `device_used=gpu` は「DirectML EP を登録したセッションで完走した」という意味。形状計算などの一部のノードは
+  ONNX Runtime がCPUに割り当てる（同梱モデルのプロファイルで、DirectML 2598 回・CPU 342 回のノード実行）。
+- ONNX Runtime のエラー文はANSI（日本語環境ではCP932）で文字化けするため、理由は読める位置までを記録する。
+
+### DirectML.dll を同梱する理由
+
+`ort` が取得する x86_64 Windows の静的ライブラリは、`directml` feature の有無に関係なく `+directml` 版で、
+exeは以前から `DirectML.dll` を読み込み時にインポートしている。feature で増えるのはRust側のEP登録コードで、
+exeの増分は約21KB、インポートするDLLの一覧は変わらない。
+
+OSに入っている `DirectML.dll`（System32）の版はOSで異なる
+（[版の一覧](https://learn.microsoft.com/en-us/windows/ai/directml/dml-version-history)）。
+同梱モデルを ONNX Runtime 1.31 で動かした実測（Windows 11、RTX 2070。古い版は公式NuGetの再頒布版をexeの隣に置いて模擬）:
+
+| DirectML | 同じ版をOSに含むもの | 結果 |
+|---|---|---|
+| 1.4.0 | （Windows 10 の 1.0 / 1.1 より新しい版） | EPの登録に失敗（`0x887A0004`） |
+| 1.8.0 | Windows 11 22H2 | 最初の推論で `FusedMatMulActivation` が失敗（`0x80070057`） |
+| 1.15.4（再頒布版） | — | 成功 |
+| 1.15.5（検証機の System32） | — | 成功 |
+
+OSの版に頼るとGPUが使えないPCがあるため、再頒布版 1.15.4 をexeの隣に同梱する。
+再頒布は `licenses/DirectML-LICENSE.txt` の 1(a) に基づく。CPUで解析する場合も、同梱のDLLが読み込まれる。
+
+### 実測（640×360・300フレーム、RTX 2070 / 16スレッド、配布構成のexe）
+
+| 装置 | 総時間 | CPUとの出力差（8bit） |
+|---|---|---|
+| CPU | 146.0秒 | — （GPU対応前のワーカーの出力と完全一致） |
+| GPU | 52.2秒 | 平均0.0002、最大1（異なる画素値は0.022%） |
+| GPU指定→CPUへ切り替え | 148.1秒 | 一致 |
+
+推論だけの時間は、CPUが約0.41〜0.45秒、GPUは2回目以降が約0.065秒（初回は約0.5秒、ドライバーのキャッシュが無い最初の実行は約3秒）。
+生の深度値の最大絶対差は約7e-6（値域は約2.2〜4.9）。
 
 ## 検証用ビルド
 
@@ -62,10 +108,19 @@ Windowsでは、読み手が開いている瞬間のファイル置き換えが�
 - 保存フォルダーのパスに `/` と `\` が混在すると、AviUtl2 の画像読み込みが 0x8007007B で失敗し、マップが透明になった（それを参照する `Z変位_Su` も何も描かない）。プラグイン側（`folder_value`）と obj2 側の両方で `\` にそろえるよう修正し、混在パスでも描画されることを確認。
 - 統合前の単体版: カタログの導入手順（`tools/simulate_catalog_install.py`）で新しい本体へ導入し、設定ファイル無しで同梱のワーカーとモデルが使われ、解析→配置まで完走することを確認。アンインストールで11ファイルすべて削除。統合後の導入・削除の確認は下の「Z変位_Su との統合」を参照。
 
+## GPU対応の実機検証（AviUtl2 2.1.14）
+
+検証用本体へカタログ手順で導入し、`settings.json` の `device` を `cpu` / `gpu` にして画像5フレームの解析→配置を確認。
+`result.json` の `device_used` は指定どおりで、状態表示にも装置名が出た。`DEPTH_MAP_DML_DEVICE_ID=99` では
+CPUへ切り替わり、状態表示と `fallback_reason` に記録された。プラグイン画面の選択欄の見た目と操作は未確認
+（設定ファイルを直接書き換えて検証した）。
+
 ## 配布とカタログ
 
 - `tools/build_release.py` が配布zip（`dist/ZDisplacement_Su-v<版>.zip`）と `catalog/*.json`（XXH3_128 入り）を同時に作る。モデルはSHA-256を照合して同梱する。
 - `tools/gen_rust_licenses.py` が `licenses/rust-crates.txt` を `Cargo.lock` から作る。依存を変えたら再実行する。
+- `DirectML.dll` はビルドで `target/release/` に置かれるものを、SHA-256を照合して同梱する（NuGet `Microsoft.AI.DirectML` 1.15.4 と同一）。
+  `licenses/DirectML-*.txt` は同じパッケージの `LICENSE.txt` と `ThirdPartyNotices.txt`。更新判定のハッシュにもDLLを含める。
 - ONNX Runtime のライセンス文書（`licenses/onnxruntime-*.txt`）は PyPI の公式 `onnxruntime` 1.31.0 wheel から取得した（GitHub の `microsoft/onnxruntime` は2026-11時点で参照できなかった）。`ort` を更新してORTの版が変わったら差し替える。
 - 登録手順は `catalog/registration.md`。
 
@@ -99,4 +154,4 @@ UTF-8 BOMなし・CRLF（`.gitattributes` で固定）。追加DLLやPythonは�
 ## Z変位_Su との統合
 
 - 旧 `深度マップ_Su`（`DepthMap_Su`）と `Z変位_Su` を `ZDisplacement_Su` として1つのカタログパッケージ（ID `Suzuke.ZDisplacement_Su`、種別 `スクリプト`）にした。
-- 導入先: `{pluginsDir}/ZDisplacement_Su/`（aux2・exe・README・ライセンス・`models/`・`licenses/`）、`{scriptsDir}/ZDisplacement_Su/`（`Z変位_Su.anm2`・`深度マップ_Su.obj2`）。更新判定のハッシュは aux2・exe・モデル・anm2・obj2。
+- 導入先: `{pluginsDir}/ZDisplacement_Su/`（aux2・exe・`DirectML.dll`・README・ライセンス・`models/`・`licenses/`）、`{scriptsDir}/ZDisplacement_Su/`（`Z変位_Su.anm2`・`深度マップ_Su.obj2`）。更新判定のハッシュは aux2・exe・`DirectML.dll`・モデル・anm2・obj2。

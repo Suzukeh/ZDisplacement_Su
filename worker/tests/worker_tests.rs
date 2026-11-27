@@ -242,3 +242,169 @@ fn postprocess_keeps_values_outside_unit_range() {
     assert!(row.windows(2).all(|w| w[1] > w[0]), "{row:?}");
     assert!(row[0] > 1.9 && row[4] < 7.1 && row[4] > 5.0, "{row:?}");
 }
+
+/// `fail_at` 回目の推論で失敗する偽モデル（GPU側の失敗を再現する）。
+struct FailingModel {
+    inner: FakeModel,
+    fail_at: usize,
+}
+impl DepthModel for FailingModel {
+    fn infer(&mut self, image: &RgbImage) -> anyhow::Result<ImageBuffer<Luma<f32>, Vec<f32>>> {
+        if self.inner.calls + 1 >= self.fail_at {
+            anyhow::bail!("device removed");
+        }
+        self.inner.infer(image)
+    }
+}
+
+fn fake() -> FakeModel {
+    FakeModel {
+        scale: 1.0,
+        calls: 0,
+    }
+}
+
+#[test]
+fn job_device_defaults_to_cpu_and_rejects_unknown_values() {
+    let root = temp_dir("device");
+    let job = Job::load(&make_job(&root, 1, |_| {})).unwrap();
+    assert_eq!(job.spec.device, Device::Cpu);
+    let path = make_job(&root, 1, |v| v["device"] = "gpu".into());
+    assert_eq!(Job::load(&path).unwrap().spec.device, Device::Gpu);
+    let path = make_job(&root, 1, |v| v["device"] = "tpu".into());
+    assert!(Job::load(&path).is_err());
+}
+
+#[test]
+fn cpu_result_records_device_without_fallback() {
+    let root = temp_dir("cpu_record");
+    let job = Job::load(&make_job(&root, 1, |_| {})).unwrap();
+    let mut requested = Vec::new();
+    let mut model = FallbackModel::new(job.spec.device, |device| {
+        requested.push(device);
+        Ok(Box::new(fake()) as Box<dyn DepthModel>)
+    })
+    .unwrap();
+    run(&job, &mut model).unwrap();
+    let result = read_json(&job.directory.join("result.json"));
+    assert_eq!(result["device_used"], "cpu");
+    assert!(result.get("fallback_reason").is_none());
+    let progress = read_json(&job.directory.join("progress.json"));
+    assert_eq!(progress["message"], "");
+    drop(model);
+    assert_eq!(requested, [Device::Cpu]);
+}
+
+#[test]
+fn working_gpu_is_recorded() {
+    let root = temp_dir("gpu_record");
+    let job = Job::load(&make_job(&root, 1, |v| v["device"] = "gpu".into())).unwrap();
+    let mut model = FallbackModel::new(job.spec.device, |_| {
+        Ok(Box::new(fake()) as Box<dyn DepthModel>)
+    })
+    .unwrap();
+    run(&job, &mut model).unwrap();
+    let result = read_json(&job.directory.join("result.json"));
+    assert_eq!(result["device_used"], "gpu");
+    assert!(result.get("fallback_reason").is_none());
+}
+
+#[test]
+fn gpu_load_failure_falls_back_to_cpu() {
+    let root = temp_dir("gpu_load");
+    let job = Job::load(&make_job(&root, 2, |v| v["device"] = "gpu".into())).unwrap();
+    let mut model = FallbackModel::new(job.spec.device, |device| match device {
+        Device::Gpu => Err(anyhow::anyhow!("no adapter")),
+        Device::Cpu => Ok(Box::new(fake()) as Box<dyn DepthModel>),
+    })
+    .unwrap();
+    assert_eq!(run(&job, &mut model).unwrap(), Outcome::Completed);
+    let result = read_json(&job.directory.join("result.json"));
+    assert_eq!(result["device_used"], "cpu");
+    let reason = result["fallback_reason"].as_str().unwrap();
+    assert!(reason.contains("no adapter"), "{reason}");
+    let progress = read_json(&job.directory.join("progress.json"));
+    assert!(progress["message"].as_str().unwrap().contains("CPU"));
+}
+
+#[test]
+fn gpu_inference_failure_retries_the_same_frame_on_cpu() {
+    let root = temp_dir("gpu_infer");
+    let job = Job::load(&make_job(&root, 2, |v| v["device"] = "gpu".into())).unwrap();
+    let mut model = FallbackModel::new(job.spec.device, |device| {
+        Ok(match device {
+            Device::Gpu => Box::new(FailingModel {
+                inner: fake(),
+                fail_at: 2,
+            }) as Box<dyn DepthModel>,
+            Device::Cpu => Box::new(fake()),
+        })
+    })
+    .unwrap();
+    assert_eq!(run(&job, &mut model).unwrap(), Outcome::Completed);
+    let result = read_json(&job.directory.join("result.json"));
+    assert_eq!(result["device_used"], "cpu");
+    let reason = result["fallback_reason"].as_str().unwrap();
+    assert!(reason.contains("device removed"), "{reason}");
+    assert!(job.spec.output_dir.join("depth_000001.png").is_file());
+}
+
+#[test]
+fn cpu_failure_is_still_an_error() {
+    let failed = FallbackModel::new(Device::Gpu, |_| Err(anyhow::anyhow!("broken model")));
+    assert!(failed.is_err());
+}
+
+/// ONNX Runtime が返すWindowsのエラー文はCP932で、UTF-8として読むと文字化けする。
+#[test]
+fn fallback_reason_drops_mojibake() {
+    assert_eq!(
+        clean_reason("code 887A0002 \u{FFFD}I\u{FFFD}u"),
+        "code 887A0002"
+    );
+    assert_eq!(clean_reason("plain message\n"), "plain message");
+    assert!(clean_reason(&"x".repeat(2000)).len() <= 500);
+}
+
+/// 実モデルをGPU（DirectML）で推論し、CPUと一致することを確かめる。
+#[test]
+fn real_model_gpu_matches_cpu() {
+    let Some(path) = std::env::var_os("DEPTH_MAP_MODEL") else {
+        eprintln!("DEPTH_MAP_MODEL 未指定のため省略");
+        return;
+    };
+    let mut gpu = match OnnxDepth::load_gpu(Path::new(&path), None) {
+        Ok(model) => model,
+        Err(error) => {
+            eprintln!("GPUを使えないため省略: {error:#}");
+            return;
+        }
+    };
+    let mut cpu = OnnxDepth::load(Path::new(&path)).unwrap();
+    let image = RgbImage::from_fn(320, 180, |x, y| image::Rgb([x as u8, y as u8, 128]));
+    let (a, b) = (cpu.infer(&image).unwrap(), gpu.infer(&image).unwrap());
+    let max = a
+        .iter()
+        .zip(b.iter())
+        .map(|(x, y)| (x - y).abs())
+        .fold(0.0f32, f32::max);
+    eprintln!("CPU/GPU max abs diff: {max}");
+    assert!(max < 1e-2, "CPU/GPU differ: {max}");
+}
+
+/// 存在しないアダプター番号を指定すると、DirectML の初期化が失敗してCPUへ切り替わる。
+#[test]
+fn real_model_missing_adapter_falls_back_to_cpu() {
+    let Some(path) = std::env::var_os("DEPTH_MAP_MODEL") else {
+        eprintln!("DEPTH_MAP_MODEL 未指定のため省略");
+        return;
+    };
+    let path = Path::new(&path);
+    let mut model =
+        FallbackModel::new(Device::Gpu, |device| load_onnx(path, device, Some(99))).unwrap();
+    assert_eq!(model.device_used(), Device::Cpu);
+    let reason = model.fallback_reason().unwrap().to_string();
+    assert!(reason.contains("DirectML"), "{reason}");
+    let image = RgbImage::from_pixel(64, 64, image::Rgb([10, 120, 200]));
+    assert_eq!(model.infer(&image).unwrap().dimensions(), (64, 64));
+}

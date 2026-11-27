@@ -14,5 +14,6 @@ anyhow.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 image.workspace = true
-# ONNX Runtime は download-binaries の静的ライブラリをリンクし、追加のDLLを同梱しない。
-ort = "=2.0.0-rc.15"
+# ONNX Runtime は download-binaries の静的ライブラリをリンクする。directml はGPU実行用。
+# ビルド時に target/<profile>/DirectML.dll がコピーされ、配布zipではこれをexeの隣に同梱する。
+ort = { version = "=2.0.0-rc.15", features = ["directml"] }

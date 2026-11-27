@@ -5,6 +5,16 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
+/// 推論に使う装置。指定が無い設定・ジョブ・結果は CPU（v1.0.0 の挙動）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Device {
+    #[default]
+    Cpu,
+    /// DirectML（DirectX 12 対応GPU）。使えなければワーカーが CPU へ切り替える。
+    Gpu,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JobSpec {
     pub version: u32,
@@ -18,6 +28,9 @@ pub struct JobSpec {
     pub source_snapshot: String,
     pub source_hash: String,
     pub model_path: PathBuf,
+    /// 任意項目。無ければ CPU（契約v1の後方互換）。
+    #[serde(default)]
+    pub device: Device,
 }
 
 impl JobSpec {
@@ -50,6 +63,7 @@ impl JobSpec {
             source_snapshot,
             source_hash,
             model_path,
+            device: Device::default(),
         })
     }
 }
@@ -66,9 +80,24 @@ pub struct WorkerResult {
     pub height: u32,
     pub source_hash: String,
     pub model_sha256: String,
+    /// 推論に実際に使った装置。
+    #[serde(default)]
+    pub device_used: Device,
+    /// GPUを指定したのに CPU へ切り替えた場合の理由。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback_reason: Option<String>,
 }
 
 impl WorkerResult {
+    /// 状態表示用の、使った装置の説明。
+    pub fn device_note(&self) -> &'static str {
+        match (self.device_used, &self.fallback_reason) {
+            (Device::Gpu, _) => "GPU（DirectML）で解析",
+            (Device::Cpu, None) => "CPUで解析",
+            (Device::Cpu, Some(_)) => "GPUを使えなかったためCPUで解析（理由は result.json）",
+        }
+    }
+
     pub fn validate(&self, job: &JobSpec, check_files: bool) -> Result<()> {
         ensure!(
             self.version == 1 && self.status == "completed",
@@ -144,6 +173,7 @@ pub struct Settings {
     pub cache_root: PathBuf,
     pub apply_effects: bool,
     pub output_layer: usize,
+    pub device: Device,
 }
 
 impl Default for Settings {
@@ -154,6 +184,7 @@ impl Default for Settings {
             cache_root: data_root().join("maps"),
             apply_effects: true,
             output_layer: 2,
+            device: Device::Cpu,
         }
     }
 }

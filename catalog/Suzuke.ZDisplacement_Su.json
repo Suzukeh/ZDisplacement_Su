@@ -62,6 +62,11 @@
       },
       {
         "action": "copy",
+        "from": "{tmp}/Plugin/ZDisplacement_Su/DirectML.dll",
+        "to": "{pluginsDir}/ZDisplacement_Su"
+      },
+      {
+        "action": "copy",
         "from": "{tmp}/Plugin/ZDisplacement_Su/models/depth-anything-v2-small.onnx",
         "to": "{pluginsDir}/ZDisplacement_Su/models"
       },
@@ -102,6 +107,16 @@
       },
       {
         "action": "copy",
+        "from": "{tmp}/Plugin/ZDisplacement_Su/licenses/DirectML-LICENSE.txt",
+        "to": "{pluginsDir}/ZDisplacement_Su/licenses"
+      },
+      {
+        "action": "copy",
+        "from": "{tmp}/Plugin/ZDisplacement_Su/licenses/DirectML-ThirdPartyNotices.txt",
+        "to": "{pluginsDir}/ZDisplacement_Su/licenses"
+      },
+      {
+        "action": "copy",
         "from": "{tmp}/Script/Z変位_Su.anm2",
         "to": "{scriptsDir}/ZDisplacement_Su"
       },
@@ -119,6 +134,10 @@
       {
         "action": "delete",
         "path": "{pluginsDir}/ZDisplacement_Su/depth_map_worker.exe"
+      },
+      {
+        "action": "delete",
+        "path": "{pluginsDir}/ZDisplacement_Su/DirectML.dll"
       },
       {
         "action": "delete",
@@ -154,6 +173,14 @@
       },
       {
         "action": "delete",
+        "path": "{pluginsDir}/ZDisplacement_Su/licenses/DirectML-LICENSE.txt"
+      },
+      {
+        "action": "delete",
+        "path": "{pluginsDir}/ZDisplacement_Su/licenses/DirectML-ThirdPartyNotices.txt"
+      },
+      {
+        "action": "delete",
         "path": "{scriptsDir}/ZDisplacement_Su/Z変位_Su.anm2"
       },
       {
@@ -165,15 +192,19 @@
   "version": [
     {
       "version": "v1.0.0",
-      "release_date": "2026-11-20",
+      "release_date": "2026-11-27",
       "file": [
         {
           "path": "{pluginsDir}/ZDisplacement_Su/depth_map_su.aux2",
-          "XXH3_128": "d351ede724f1a64da62fd11a3c076dd5"
+          "XXH3_128": "5acdb2c5ac052e5f05e4bfa2ede9e3d3"
         },
         {
           "path": "{pluginsDir}/ZDisplacement_Su/depth_map_worker.exe",
-          "XXH3_128": "14ce7a498c2fbed8f613b1c98a43a640"
+          "XXH3_128": "f91fbd8f4196e3664a8c9518a8bc76d4"
+        },
+        {
+          "path": "{pluginsDir}/ZDisplacement_Su/DirectML.dll",
+          "XXH3_128": "9aab2d4f8ad340eabc2599c211c70b78"
         },
         {
           "path": "{pluginsDir}/ZDisplacement_Su/models/depth-anything-v2-small.onnx",

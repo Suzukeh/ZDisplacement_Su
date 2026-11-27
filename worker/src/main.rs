@@ -1,6 +1,9 @@
 //! `depth_map_worker --job <job.json>`
 //! 終了コード: 0=完了, 2=中止, 1=異常（理由は progress.json の message と標準エラー）。
-use depth_map_worker::{EXIT_CANCELLED, EXIT_ERROR, EXIT_OK, Job, OnnxDepth, Outcome, run};
+use depth_map_worker::{
+    DML_DEVICE_ENV, EXIT_CANCELLED, EXIT_ERROR, EXIT_OK, FallbackModel, Job, Outcome, load_onnx,
+    run,
+};
 use std::path::PathBuf;
 
 fn main() {
@@ -31,7 +34,16 @@ fn main() {
     };
     let result = job
         .progress("running", "loading_model", 0, "")
-        .and_then(|()| OnnxDepth::load(&job.spec.model_path))
+        .and_then(|()| {
+            // 通常は未設定。数値でない指定は無視する。
+            let dml_device = std::env::var(DML_DEVICE_ENV)
+                .ok()
+                .and_then(|value| value.trim().parse().ok());
+            let model_path = job.spec.model_path.clone();
+            FallbackModel::new(job.spec.device, move |device| {
+                load_onnx(&model_path, device, dml_device)
+            })
+        })
         .and_then(|mut model| run(&job, &mut model));
     match result {
         Ok(Outcome::Completed) => std::process::exit(EXIT_OK),

@@ -36,6 +36,8 @@ fn result() -> WorkerResult {
         height: 360,
         source_hash: j.source_hash,
         model_sha256: "a".repeat(64),
+        device_used: Device::Cpu,
+        fallback_reason: None,
     }
 }
 #[test]
@@ -126,4 +128,49 @@ fn folder_value_uses_backslashes_only() {
     let value = folder_value(&PathBuf::from("D:/maps").join("map-1").join("depth")).unwrap();
     assert_eq!(value, r"D:\maps\map-1\depth");
     assert!(folder_value(&PathBuf::from("D:/a\nb")).is_err());
+}
+
+#[test]
+fn device_defaults_to_cpu_and_old_settings_still_load() {
+    assert_eq!(Settings::default().device, Device::Cpu);
+    // device が無い v1.0.0 の settings.json は、他の値を保ったまま CPU になる。
+    let old = r#"{"worker":"","model":"C:/m.onnx","cache_root":"C:/c","apply_effects":false,"output_layer":3}"#;
+    let settings: Settings = serde_json::from_str(old).unwrap();
+    assert_eq!(settings.device, Device::Cpu);
+    assert_eq!((settings.apply_effects, settings.output_layer), (false, 3));
+    let settings: Settings = serde_json::from_str(r#"{"device":"gpu"}"#).unwrap();
+    assert_eq!(settings.device, Device::Gpu);
+    assert_eq!(serde_json::to_value(&settings).unwrap()["device"], "gpu");
+}
+
+#[test]
+fn job_device_is_optional_and_defaults_to_cpu() {
+    let mut value = serde_json::to_value(job()).unwrap();
+    assert_eq!(value["device"], "cpu");
+    assert_eq!(value["version"], 1);
+    value.as_object_mut().unwrap().remove("device");
+    let old: JobSpec = serde_json::from_value(value.clone()).unwrap();
+    assert_eq!(old.device, Device::Cpu);
+    value["device"] = "gpu".into();
+    let gpu: JobSpec = serde_json::from_value(value).unwrap();
+    assert_eq!(gpu.device, Device::Gpu);
+}
+
+#[test]
+fn result_reports_the_device_used_and_the_fallback() {
+    // 旧ワーカー・保存済みプロジェクトの結果には device_used が無い（CPUで解析されたもの）。
+    let mut value = serde_json::to_value(result()).unwrap();
+    let object = value.as_object_mut().unwrap();
+    object.remove("device_used");
+    object.remove("fallback_reason");
+    let mut old: WorkerResult = serde_json::from_value(value).unwrap();
+    assert_eq!(old.device_used, Device::Cpu);
+    assert!(old.fallback_reason.is_none());
+    assert!(old.validate(&job(), false).is_ok());
+    assert_eq!(old.device_note(), "CPUで解析");
+    old.device_used = Device::Gpu;
+    assert_eq!(old.device_note(), "GPU（DirectML）で解析");
+    old.device_used = Device::Cpu;
+    old.fallback_reason = Some("DirectML error".into());
+    assert!(old.device_note().contains("GPUを使えなかったためCPUで解析"));
 }
