@@ -9,6 +9,8 @@
      終了時に配布版へ戻す）
   3. 素材×組み合わせ（標準/動画用 × CPU/GPU、動画用は解像度 自動/標準）ごとに本体を起動し、
      「素材を置く → 対象 → 解析 → 完了 → 配置 → dump」を実行して終了する
+     `*-gpu-fail` は本体を DEPTH_MAP_DML_DEVICE_ID=99 で起動して GPU を失敗させ、
+     解析がエラーで止まって status.json に案内が出ることと、「CPUで再実行」で完了することを確かめる
   4. <出力先>/summary.json と summary.md にまとめる。画像の中身は読まない
 
 本体の ERROR 行数は、実行中に data/Log へ増えたファイルから数える。本体の既定の設定
@@ -39,10 +41,15 @@ COMBOS = [
     ("video-cpu-standard", "video", "cpu", "standard"),
     ("video-gpu-auto", "video", "gpu", "auto"),
     ("video-gpu-standard", "video", "gpu", "standard"),
+    ("standard-gpu-fail", "standard", "gpu", None),
+    ("video-gpu-fail", "video", "gpu", "auto"),
 ]
 EXTRA_COMBOS = [("video-gpu-high", "video", "gpu", "high"), ("video-cpu-high", "video", "cpu", "high")]
 OUTPUT_LAYER = 2
 HIGH_FREE_VRAM_MB = 6 * 1024
+# `*-gpu-fail` で存在しないアダプター番号を指定し、DirectML の初期化を失敗させる。
+MISSING_ADAPTER = "99"
+GPU_GUIDE = "GPUでの解析に失敗しました"
 
 
 def processes(root: Path) -> list[dict]:
@@ -151,8 +158,26 @@ def error_lines(logs: list[Path]) -> list[str]:
     return lines
 
 
+def check_gpu_failure(job_dir: Path | None, first_status: str, shown: str) -> list[str]:
+    """GPUで失敗した1回目のジョブと、そのときの状態表示を確かめる。"""
+    problems = []
+    for label, text in (("状態表示", first_status), ("status.json", shown)):
+        if GPU_GUIDE not in text or "CPU に切り替えて" not in text:
+            problems.append(f"{label}に案内が無い: {text[:200]}")
+    if job_dir is None:
+        return problems + ["失敗したジョブが無い"]
+    progress = read_json(job_dir / "progress.json") or {}
+    if (progress.get("status"), progress.get("stage")) != ("error", "gpu_failed"):
+        problems.append(f"progress が {progress.get('status')} / {progress.get('stage')}")
+    for name in ("result.json", "raw", "depth"):
+        if (job_dir / name).exists():
+            problems.append(f"失敗したジョブに {name} が残っている")
+    return problems
+
+
 def run_case(args, combo, material: str, media: Path) -> dict:
     name, mode, device, resolution = combo
+    fail = name.endswith("-gpu-fail")
     root: Path = args.aviutl2
     case = args.out / "runs" / f"{material}-{name}"
     if case.exists():
@@ -170,12 +195,17 @@ def run_case(args, combo, material: str, media: Path) -> dict:
     ticks = int(args.timeout / 0.15)
     steps = ["wait_ticks:20", add, "wait_object:0,0", "target_at:0,0", "start",
              f"wait_idle:{ticks}", "status", "dump"]
+    if fail:
+        # 失敗の表示を status.json で読めるように少し待ってから、「CPUで再実行」を押した扱いにする。
+        steps[-1:-1] = ["wait_ticks:20", "retry_cpu", f"wait_idle:{ticks}", "status"]
     (settings / "selftest_plan.json").write_text(json.dumps({"steps": steps}), encoding="utf-8")
 
     log_dir = root / "data" / "Log"
     before = set(log_dir.glob("*.log"))
     env = {**os.environ, "DEPTHMAP_SETTINGS_DIR": str(settings)}
     env.pop("DEPTH_MAP_DML_DEVICE_ID", None)
+    if fail:
+        env["DEPTH_MAP_DML_DEVICE_ID"] = MISSING_ADAPTER
     record = {"material": material, "combo": name, "requested": {
         "mode": mode, "device": device, "resolution": resolution}}
     started = time.time()
@@ -183,8 +213,12 @@ def run_case(args, combo, material: str, media: Path) -> dict:
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     problems = []
     outcome = None
+    shown = ""  # status.json に出た GPU 失敗の案内
     try:
         while True:
+            text = str((read_json(settings / "status.json") or {}).get("status", ""))
+            if GPU_GUIDE in text:
+                shown = text
             outcome = read_json(settings / "selftest_result.json")
             if outcome and outcome.get("finished"):
                 break
@@ -212,11 +246,17 @@ def run_case(args, combo, material: str, media: Path) -> dict:
     problems += [f"{s['step']}: {s['detail'][:200]}" for s in steps_result if not s["ok"]]
     if len(steps_result) != len(steps):
         problems.append(f"手順が {len(steps_result)}/{len(steps)} までしか実行されていない")
-    status = next((s["detail"] for s in steps_result if s["step"] == "status"), None)
-    record["status"] = status
+    statuses = [s["detail"] for s in steps_result if s["step"] == "status"]
+    record["status"] = statuses[-1] if statuses else None
 
     jobs = sorted(maps.glob("map-*"))
     job_dir = jobs[-1] if jobs else None
+    if fail:
+        record["gpu_failure_status"] = shown
+        failed = jobs[0] if len(jobs) == 2 else None
+        problems += check_gpu_failure(failed, statuses[0] if statuses else "", shown)
+        record["gpu_failure_progress"] = read_json(failed / "progress.json") if failed else None
+        device = "cpu"  # 以降は再実行の結果を確かめる
     result = read_json(job_dir / "result.json") if job_dir else None
     if result is None:
         problems.append("result.json が無い")
@@ -224,7 +264,7 @@ def run_case(args, combo, material: str, media: Path) -> dict:
             progress = read_json(job_dir / "progress.json") or {}
             problems.append(f"progress: {progress.get('status')} {str(progress.get('message'))[:200]}")
     else:
-        for key in ("mode", "resolution", "model_input", "device_used", "fallback_reason",
+        for key in ("mode", "resolution", "model_input", "device_used",
                     "vram_free_mb", "frame_count", "width", "height"):
             record[key] = result.get(key)
         written = (job_dir / "result.json").stat().st_mtime
@@ -238,7 +278,7 @@ def run_case(args, combo, material: str, media: Path) -> dict:
         if result.get("mode") != mode:
             problems.append(f"mode が {result.get('mode')}")
         if result.get("device_used") != device:
-            problems.append(f"装置が {result.get('device_used')}: {str(result.get('fallback_reason'))[:200]}")
+            problems.append(f"装置が {result.get('device_used')}")
         if mode == "video":
             expected = resolution
             if resolution == "auto":
@@ -277,7 +317,7 @@ def run_case(args, combo, material: str, media: Path) -> dict:
 
 def table(records: list[dict]) -> str:
     cell = lambda value: "-" if value in (None, "") else str(value)
-    head = ["素材", "組み合わせ", "mode", "解像度", "入力", "device_used", "フォールバック",
+    head = ["素材", "組み合わせ", "mode", "解像度", "入力", "device_used", "GPU失敗の案内",
             "空きVRAM[MB]", "枚数", "解析[秒]", "ワーカー[秒]", "配置", "ERROR行", "残プロセス", "判定"]
     rows = ["| " + " | ".join(head) + " |", "|" + "---|" * len(head)]
     for r in records:
@@ -285,7 +325,7 @@ def table(records: list[dict]) -> str:
         rows.append("| " + " | ".join([
             r["material"], r["combo"], cell(r.get("mode")), cell(r.get("resolution")),
             "x".join(map(str, shape)) if shape else "-", cell(r.get("device_used")),
-            "あり" if r.get("fallback_reason") else "なし", cell(r.get("vram_free_mb")),
+            "あり" if r.get("gpu_failure_status") else "-", cell(r.get("vram_free_mb")),
             cell(r.get("png_count")), cell(r.get("analysis_seconds")), cell(r.get("worker_seconds")),
             "OK" if r.get("placed") else "NG", cell(r.get("log_error_lines")),
             str(len(r.get("leftover_processes", []))), "OK" if r["ok"] else "NG",

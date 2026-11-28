@@ -1,7 +1,10 @@
 //! 解析ジョブのUI。保存済みマップの再生にはこのUIも推論器も関与しない。
 use crate::{
     host::{self, Target},
-    job::{Device, JobSpec, Mode, SavedMap, Settings, VideoResolution, WorkerResult, packed_rgba},
+    job::{
+        Device, JobSpec, Mode, SavedMap, Settings, VideoResolution, WorkerResult,
+        gpu_failure_guide, packed_rgba,
+    },
     plugin::{self, Command, DIRTY, EDIT, GENERATION, SHUTDOWN},
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -60,6 +63,8 @@ pub struct DepthApp {
     dirty: u64,
     auto_place: bool,
     last_diagnostic: String,
+    /// GPUで失敗した解析の対象。あれば「CPUで再実行」を表示する。
+    gpu_retry: Option<Target>,
 }
 
 impl DepthApp {
@@ -76,6 +81,7 @@ impl DepthApp {
             dirty: DIRTY.load(Ordering::SeqCst),
             auto_place: true,
             last_diagnostic: String::new(),
+            gpu_retry: None,
         }
     }
     /// 1周期ぶんのジョブ処理を進める。駆動スレッドから呼ぶ。
@@ -102,6 +108,7 @@ impl DepthApp {
             dirty: 0,
             auto_place: false,
             last_diagnostic: String::new(),
+            gpu_retry: None,
         }
     }
     pub fn busy(&self) -> bool {
@@ -138,6 +145,9 @@ impl DepthApp {
         match step {
             "capture" => self.capture().map(|()| "target captured".to_string()),
             "start" => self.start().map(|()| "job started".to_string()),
+            "retry_cpu" => self
+                .retry_on_cpu()
+                .map(|()| "job restarted on cpu".to_string()),
             "cancel" => {
                 self.cancel();
                 Ok("cancel requested".to_string())
@@ -169,6 +179,7 @@ impl DepthApp {
             target.source.end - target.source.start + 1
         );
         self.target = Some(target);
+        self.gpu_retry = None;
     }
     fn start(&mut self) -> Result<()> {
         ensure!(self.active.is_none(), "すでに解析中です");
@@ -207,10 +218,22 @@ impl DepthApp {
             process: None,
             cancelled: false,
         });
+        self.gpu_retry = None;
         self.status = "解析元のフレームを取得中".into();
         self.stale = false;
         self.save_settings()?;
         Ok(())
+    }
+    /// GPUで失敗した対象を、装置の設定を CPU にして解析し直す。
+    fn retry_on_cpu(&mut self) -> Result<()> {
+        ensure!(self.active.is_none(), "すでに解析中です");
+        let target = self
+            .gpu_retry
+            .clone()
+            .context("再実行する解析がありません")?;
+        self.settings.device = Device::Cpu;
+        self.target = Some(target);
+        self.start()
     }
     fn cancel(&mut self) {
         if let Some(job) = &mut self.active {
@@ -312,6 +335,13 @@ impl DepthApp {
                     );
                 }
                 if !exit.success() {
+                    // CPUへは自動で切り替えない。案内を出し、同じ対象で再実行できるようにする。
+                    if let Ok(text) = read_shared(&job.directory.join("progress.json"))
+                        && let Some(guide) = gpu_failure_guide(&text)
+                    {
+                        self.gpu_retry = Some(job.target.clone());
+                        bail!("{guide}");
+                    }
                     let detail = fs::read_to_string(job.directory.join("worker_stderr.log"))
                         .unwrap_or_default();
                     bail!(
@@ -411,6 +441,7 @@ impl DepthApp {
             self.cancel();
             self.active = None;
             self.target = None;
+            self.gpu_retry = None;
             self.generation = generation;
             self.status = "プロジェクトを読み込みました。解析対象を選択してください".into();
         }
@@ -453,9 +484,12 @@ impl DepthApp {
                 && let Ok(true) = host::check_saved_source(&map.source)
             {
                 self.stale = true;
-                self.status =
-                    "再解析が必要です（元の設定が変わりました。保存済みマップはそのままです）"
-                        .into();
+                // GPU失敗の案内は、再実行や対象の変更まで残す。
+                if self.gpu_retry.is_none() {
+                    self.status =
+                        "再解析が必要です（元の設定が変わりました。保存済みマップはそのままです）"
+                            .into();
+                }
             }
         }
         self.write_diagnostic();
@@ -492,6 +526,13 @@ impl DepthApp {
             if busy && ui.button("解析を中止").clicked() { self.cancel(); }
             ui.separator();
             ui.label(&self.status);
+            if !busy
+                && self.gpu_retry.is_some()
+                && ui.button("CPUで再実行").clicked()
+                && let Err(e) = self.retry_on_cpu()
+            {
+                self.status = format!("{e:#}");
+            }
             ui.horizontal(|ui| {
                 if ui.add_enabled(!busy, egui::Button::new("最後のマップを配置")).clicked()
                     && let Err(e) = self.place() { self.status = format!("{e:#}"); }
@@ -509,7 +550,7 @@ impl DepthApp {
                         ui.radio_value(&mut self.settings.device, Device::Cpu, "CPU");
                         ui.radio_value(&mut self.settings.device, Device::Gpu, "GPU（DirectML）");
                     });
-                    ui.small("GPUを使えない場合は、CPUに切り替えて解析を続けます。");
+                    ui.small("GPUで失敗した場合は解析を止めます。CPUに切り替えて実行し直してください。");
                     if ui.button("設定を保存").clicked() { match self.save_settings() { Ok(()) => self.status = "設定を保存しました".into(), Err(e) => self.status = format!("{e:#}") } }
                 });
             });

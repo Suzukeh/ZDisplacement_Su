@@ -9,7 +9,7 @@ pub mod vram;
 
 use anyhow::{Context, Result, bail, ensure};
 pub use depth_map_core::job::Device;
-use depth_map_core::job::{JobSpec, Mode};
+use depth_map_core::job::{GPU_FAILED_STAGE, JobSpec, Mode};
 use image::{ImageBuffer, Luma, RgbImage, imageops::FilterType};
 use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
@@ -31,20 +31,9 @@ pub const EXIT_CANCELLED: i32 = 2;
 /// 1枚のRGB画像から、同じサイズの相対深度（大きいほど手前）を返す。
 pub trait DepthModel {
     fn infer(&mut self, image: &RgbImage) -> Result<ImageBuffer<Luma<f32>, Vec<f32>>>;
-    /// 推論に使っている装置（result.json の device_used）。
-    fn device_used(&self) -> Device {
-        Device::Cpu
-    }
-    /// GPUから CPU へ切り替えた場合の理由。
-    fn fallback_reason(&self) -> Option<&str> {
-        None
-    }
 }
 
-/// CPUへ切り替えたことを progress.json の message で知らせる文言。
-const FALLBACK_NOTICE: &str = "GPUを使えないためCPUで解析中";
-
-/// エラー理由を result.json に残せる形にする。ONNX Runtime が返すWindowsのエラー文は
+/// エラー理由を progress.json に残せる形にする。ONNX Runtime が返すWindowsのエラー文は
 /// ANSI（日本語環境ではCP932）なので、文字化けする位置より前だけを使う。
 pub fn clean_reason(text: &str) -> String {
     let readable = text.split('\u{FFFD}').next().unwrap_or("").trim();
@@ -55,58 +44,24 @@ pub fn clean_reason(text: &str) -> String {
     readable[..end].to_string()
 }
 
-/// GPUを指定されたときに、読み込みや推論の失敗を CPU で引き継ぐ。
-/// `load` は指定装置のモデルを作る（テストでは偽モデルに差し替える）。
-pub struct FallbackModel<F> {
-    load: F,
-    model: Box<dyn DepthModel>,
-    device: Device,
-    reason: Option<String>,
-}
+/// GPU（DirectML）の読み込みや推論の失敗。CPUへは切り替えずに解析を止め、UIがCPUでの
+/// 再実行を勧められるように、他の失敗と区別する。中身は `clean_reason` 済みの原因。
+#[derive(Debug)]
+pub struct GpuFailure(pub String);
 
-impl<F: FnMut(Device) -> Result<Box<dyn DepthModel>>> FallbackModel<F> {
-    pub fn new(requested: Device, mut load: F) -> Result<Self> {
-        let (model, device, reason) = match load(requested) {
-            Ok(model) => (model, requested, None),
-            Err(error) if requested == Device::Gpu => {
-                let reason = report_fallback(&error);
-                (load(Device::Cpu)?, Device::Cpu, Some(reason))
-            }
-            Err(error) => return Err(error),
-        };
-        Ok(Self {
-            load,
-            model,
-            device,
-            reason,
-        })
+impl std::fmt::Display for GpuFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "GPUでの解析に失敗しました: {}", self.0)
     }
 }
 
-fn report_fallback(error: &anyhow::Error) -> String {
-    let reason = clean_reason(&format!("{error:#}"));
-    eprintln!("depth worker: {FALLBACK_NOTICE}: {reason}");
-    reason
-}
+impl std::error::Error for GpuFailure {}
 
-impl<F: FnMut(Device) -> Result<Box<dyn DepthModel>>> DepthModel for FallbackModel<F> {
-    fn infer(&mut self, image: &RgbImage) -> Result<ImageBuffer<Luma<f32>, Vec<f32>>> {
-        match self.model.infer(image) {
-            Err(error) if self.device == Device::Gpu => {
-                // 同じフレームを CPU でやり直し、以降も CPU で続ける。
-                self.reason = Some(report_fallback(&error));
-                self.model = (self.load)(Device::Cpu)?;
-                self.device = Device::Cpu;
-                self.model.infer(image)
-            }
-            result => result,
-        }
-    }
-    fn device_used(&self) -> Device {
-        self.device
-    }
-    fn fallback_reason(&self) -> Option<&str> {
-        self.reason.as_deref()
+/// モデルの読み込み・推論で起きたエラー。GPUを使っていたなら `GpuFailure` にする。
+fn model_error(device: Device, error: anyhow::Error) -> anyhow::Error {
+    match device {
+        Device::Gpu => GpuFailure(clean_reason(&format!("{error:#}"))).into(),
+        Device::Cpu => error,
     }
 }
 
@@ -328,6 +283,16 @@ impl Job {
             .join(format!("depth_{index:06}.f32"))
     }
 
+    /// 失敗したジョブの書きかけを消す。このジョブが作るファイルだけを対象にし、
+    /// フォルダーは空になった場合だけ消す。
+    fn discard_work_files(&self) {
+        for index in 0..self.spec.frame_count {
+            let _ = std::fs::remove_file(self.raw_path(index));
+        }
+        let _ = std::fs::remove_dir(self.directory.join("raw"));
+        let _ = std::fs::remove_dir(&self.spec.output_dir);
+    }
+
     pub fn cancelled(&self) -> bool {
         self.directory.join("cancel.flag").exists()
     }
@@ -352,6 +317,35 @@ pub enum Outcome {
     Cancelled,
 }
 
+/// 標準モードのジョブ全体。`load` は指定装置のモデルを作る（テストでは偽モデルに差し替える）。
+pub fn run_standard(
+    job: &Job,
+    load: impl FnOnce(Device) -> Result<Box<dyn DepthModel>>,
+) -> Result<Outcome> {
+    let device = job.spec.device;
+    let mut model = load(device).map_err(|e| model_error(device, e))?;
+    run(job, model.as_mut())
+}
+
+/// 実行結果を終了コードにする。異常は作業ファイルを消し、理由を progress.json と標準エラーに残す。
+/// GPUの失敗は stage を `gpu_failed` にする。
+pub fn conclude(job: &Job, result: Result<Outcome>) -> i32 {
+    match result {
+        Ok(Outcome::Completed) => EXIT_OK,
+        Ok(Outcome::Cancelled) => EXIT_CANCELLED,
+        Err(error) => {
+            job.discard_work_files();
+            let (stage, message) = match error.downcast_ref::<GpuFailure>() {
+                Some(failure) => (GPU_FAILED_STAGE, failure.0.clone()),
+                None => ("error", format!("{error:#}")),
+            };
+            let _ = job.progress("error", stage, 0, &message);
+            eprintln!("depth worker: {error:#}");
+            EXIT_ERROR
+        }
+    }
+}
+
 /// ジョブ全体を実行する。メモリを一定に保つため、推論結果はいったん raw/ にf32で書き、
 /// 全フレームの最小・最大が分かってから8bit PNGへ変換する。
 pub fn run(job: &Job, model: &mut dyn DepthModel) -> Result<Outcome> {
@@ -373,7 +367,9 @@ pub fn run(job: &Job, model: &mut dyn DepthModel) -> Result<Outcome> {
             ),
             _ => {}
         }
-        let depth = model.infer(&image)?;
+        let depth = model
+            .infer(&image)
+            .map_err(|e| model_error(job.spec.device, e))?;
         ensure!(
             depth.dimensions() == dimensions,
             "深度マップのサイズが入力と一致しません"
@@ -387,8 +383,7 @@ pub fn run(job: &Job, model: &mut dyn DepthModel) -> Result<Outcome> {
             bytes.extend_from_slice(&value.to_le_bytes());
         }
         std::fs::write(job.raw_path(index), bytes)?;
-        let notice = model.fallback_reason().map_or("", |_| FALLBACK_NOTICE);
-        job.progress("running", "inference", index + 1, notice)?;
+        job.progress("running", "inference", index + 1, "")?;
     }
     ensure!(low.is_finite(), "model produced no finite depth values");
     let (width, height) = size.context("フレームがありません")?;
@@ -410,8 +405,6 @@ pub fn run(job: &Job, model: &mut dyn DepthModel) -> Result<Outcome> {
             height,
             low,
             high,
-            device: model.device_used(),
-            reason: model.fallback_reason(),
             extra: serde_json::json!({"mode": Mode::Standard}),
         },
     )?;
@@ -419,13 +412,11 @@ pub fn run(job: &Job, model: &mut dyn DepthModel) -> Result<Outcome> {
 }
 
 /// result.json に書く値。
-struct RunRecord<'a> {
+struct RunRecord {
     width: u32,
     height: u32,
     low: f32,
     high: f32,
-    device: Device,
-    reason: Option<&'a str>,
     /// モードや解像度などの追加項目。
     extra: serde_json::Value,
 }
@@ -441,23 +432,19 @@ fn write_result(job: &Job, record: &RunRecord) -> Result<()> {
         "width": record.width, "height": record.height, "source_hash": job.spec.source_hash,
         "model_sha256": file_sha256(&job.spec.model_path)?,
         "normalization_min": record.low, "normalization_max": record.high,
-        "device_used": record.device,
+        "device_used": job.spec.device,
     });
     if let Some(extra) = record.extra.as_object() {
         for (key, value) in extra {
             result[key.as_str()] = value.clone();
         }
     }
-    if let Some(reason) = record.reason {
-        result["fallback_reason"] = reason.into();
-    }
     write_atomic(
         &job.directory.join("result.json"),
         serde_json::to_vec(&result)?.as_slice(),
         Duration::from_secs(5),
     )?;
-    let notice = record.reason.map_or("", |_| FALLBACK_NOTICE);
-    job.progress("completed", "completed", total, notice)
+    job.progress("completed", "completed", total, "")
 }
 
 pub fn file_sha256(path: &Path) -> Result<String> {
@@ -479,11 +466,10 @@ pub struct OnnxDepth {
     session: ort::session::Session,
     width: u32,
     height: u32,
-    device: Device,
 }
 
 /// DirectML のアダプター番号を固定する環境変数（検証用）。存在しない番号を指定すると
-/// GPUの初期化が失敗するので、CPUへの切り替えを再現できる。
+/// GPUの初期化が失敗するので、GPUの失敗を再現できる。
 pub const DML_DEVICE_ENV: &str = "DEPTH_MAP_DML_DEVICE_ID";
 
 /// `device` のモデルを作る。`dml_device` が無ければ、高性能側のGPUを選ぶ。
@@ -499,7 +485,7 @@ pub fn load_onnx(
 }
 
 /// プロセスで共有する ONNX Runtime の environment。2つ目は作れないため、
-/// GPUから CPU へ切り替えるときも同じものを使う。
+/// 動画用モードの3つのセッションも同じものを使う。
 fn environment() -> Result<&'static ort::environment::Environment> {
     static ENVIRONMENT: OnceLock<std::result::Result<ort::environment::Environment, String>> =
         OnceLock::new();
@@ -570,11 +556,6 @@ impl OnnxDepth {
     }
 
     fn build(path: &Path, gpu: Option<ort::ep::ExecutionProviderDispatch>) -> Result<Self> {
-        let device = if gpu.is_some() {
-            Device::Gpu
-        } else {
-            Device::Cpu
-        };
         let session = open_session(path, gpu)?;
         // 入力サイズが固定のモデルはその値を、可変（-1）のモデルは既定の518を使う。
         let (mut width, mut height) = (DEFAULT_SIDE, DEFAULT_SIDE);
@@ -594,16 +575,11 @@ impl OnnxDepth {
             session,
             width,
             height,
-            device,
         })
     }
 }
 
 impl DepthModel for OnnxDepth {
-    fn device_used(&self) -> Device {
-        self.device
-    }
-
     fn infer(&mut self, image: &RgbImage) -> Result<ImageBuffer<Luma<f32>, Vec<f32>>> {
         let tensor = preprocess(image, self.width, self.height);
         let input = ort::value::Tensor::from_array((

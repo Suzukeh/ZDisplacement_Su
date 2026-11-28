@@ -28,13 +28,17 @@ Cargo のクレート名、`depth_map_su.aux2`、設定フォルダー `%LOCALAP
 
 - `job.json` … `version`=1, `job_id`, `input_dir`, `output_dir`, `frame_count`, `fps_num`, `fps_den`, `source_start_frame`, `source_snapshot`, `source_hash`, `model_path`（パスは絶対パス）。任意項目 `device`（`cpu` / `gpu`、無ければ `cpu`）、`mode`・`video_resolution`（後述の動画用モード。無ければ標準）
 - `input/frame_000000.png` … プラグインが取得したRGBAフレーム
-- `progress.json` … `status`（running / completed / cancelled / error）, `stage`, `completed_frames`, `total_frames`, `message`。置き換えで更新
+- `progress.json` … `status`（running / completed / cancelled / error）, `stage`, `completed_frames`, `total_frames`, `message`。置き換えで更新。
+  GPUの初期化・推論の失敗は `status=error`・`stage=gpu_failed` で、`message` は原因の要約。その他の異常は `stage=error`
 - `result.json` … 完了時のみ。`WorkerResult` の項目に加え `normalization_min` / `normalization_max`。
-  `device_used`（実際に使った装置）と、GPUからCPUへ切り替えた場合だけの `fallback_reason`。どちらも無い結果はCPUとして読む。`mode` などモードの項目は後述（無い結果は標準）
+  `device_used`（解析に使った装置。`job.json` の `device` と同じ）。無い結果はCPUとして読む。`mode` などモードの項目は後述（無い結果は標準）。
+  CPUへ自動で切り替えていた開発中の版が書いた `fallback_reason` は、読み飛ばして書き戻さない
 - `cancel.flag` … あればワーカーが中止（終了コード2）
 - `depth/depth_000000.png` … 出力（RGB8グレースケール、白=手前）
 
 終了コード: 0=完了、2=中止、1=異常（0xC0000135 は VC++ ランタイム不足としてUIに案内）。
+異常終了では、ワーカーが書きかけの `raw/*.f32` と空の `raw/`・`depth/` を消し、`result.json` は作らない
+（プラグインが書いた `input/` とログは残る）。
 
 Windowsでは、読み手が開いている瞬間のファイル置き換えがアクセス拒否になる。ワーカーは置き換えを最大5秒再試行し、プラグインは `FILE_SHARE_DELETE` 付きで読む（長い解析で実際に失敗した）。
 
@@ -50,16 +54,23 @@ Windowsでは、読み手が開いている瞬間のファイル置き換えが�
 ## GPU（DirectML）
 
 - 設定 `Settings.device`（既定 `cpu`）をプラグインが `job.json` の `device` に渡す。
-- ワーカーの `FallbackModel` が、GPUの読み込み失敗と推論失敗の両方を引き受けてCPUで続ける（失敗したフレームはCPUでやり直す）。
-  CPUへ切り替えた後は `progress.json` の `message` にも通知を残す。
+- GPUの読み込み失敗と推論失敗は、**CPUへ切り替えずに**解析を止める（`GpuFailure` → `stage=gpu_failed`、終了コード1）。
+  GPUを指定した解析の結果にCPUの処理が黙って混ざらないようにし、所要時間が大きく変わる再実行は利用者が選ぶ。
+- プラグインは `gpu_failed` を受けると、原因の要約とCPUでの再実行を勧める文を状態表示（`status.json`）に出し、
+  **CPUで再実行** ボタンを表示する（装置の設定を `cpu` にして同じ対象を `start` し直す）。
+  案内文は `core` の `gpu_failure_guide`。新しい対象の指定・解析の開始・プロジェクトの読み込みで取り下げる。
+- ワーカーのプロセス自体が落ちた場合や、極端に遅くなるだけの場合（VRAM不足）は、この判定の対象外。
+- GPU指定のモデル読み込み中の失敗はすべてGPUの失敗として扱う。モデルファイルの破損などが原因でもGPUの案内になり、
+  CPUで再実行した時に本来のエラーが出る。
 - `error_on_failure()` を付ける。付けないと、`ort` はEPの登録失敗を無視して黙ってCPUで動く。
 - DirectML EP はメモリパターンと並列実行に非対応なので、両方を無効にする。
-- ONNX Runtime の environment は1プロセスに1つしか作れないため、共有する（作り直すとCPUへの切り替えが失敗した）。
+- ONNX Runtime の environment は1プロセスに1つしか作れないため、共有する。
 - 指定が無ければ高性能側のGPUを選ぶ。環境変数 `DEPTH_MAP_DML_DEVICE_ID` でアダプター番号を固定でき、
-  存在しない番号（例 `99`）を指定するとCPUへの切り替えを再現できる。AviUtl2 から起動する場合も環境変数は引き継がれる。
+  存在しない番号（例 `99`）を指定するとGPUの失敗を再現できる。AviUtl2 から起動する場合も環境変数は引き継がれる。
 - `device_used=gpu` は「DirectML EP を登録したセッションで完走した」という意味。形状計算などの一部のノードは
   ONNX Runtime がCPUに割り当てる（同梱モデルのプロファイルで、DirectML 2598 回・CPU 342 回のノード実行）。
 - ONNX Runtime のエラー文はANSI（日本語環境ではCP932）で文字化けするため、理由は読める位置までを記録する。
+  画面の案内では、さらに先頭のビルド元パス・アドレスを省き、160字までにする（`progress.json` は省かない）。
 
 ### DirectML.dll を同梱する理由
 
@@ -87,7 +98,6 @@ OSの版に頼るとGPUが使えないPCがあるため、再頒布版 1.15.4 �
 |---|---|---|
 | CPU | 146.0秒 | — （GPU対応前のワーカーの出力と完全一致） |
 | GPU | 52.2秒 | 平均0.0002、最大1（異なる画素値は0.022%） |
-| GPU指定→CPUへ切り替え | 148.1秒 | 一致 |
 
 推論だけの時間は、CPUが約0.41〜0.45秒、GPUは2回目以降が約0.065秒（初回は約0.5秒、ドライバーのキャッシュが無い最初の実行は約3秒）。
 生の深度値の最大絶対差は約7e-6（値域は約2.2〜4.9）。
@@ -116,7 +126,7 @@ OSの版に頼るとGPUが使えないPCがあるため、再頒布版 1.15.4 �
 - **整列はモデル解像度で行い、最後に元の大きさへ拡大する**（公式は拡大してから整列）。作業ファイルが小さく、長さに依らずメモリがほぼ一定になる。
 - 正規化はクリップ全体の0.5%・99.5%点。65,536区間の度数分布で求める。
 - カット検出での整列リセットは、誤検出の害が大きいので入れない。ドリフト補正も不要（試作の評価）。
-- GPUで失敗した場合は**最初のフレームから**CPUでやり直す。解像度が自動ならCPU向け（標準）に決め直すので、1本のマップに解像度が混ざらない。入力の不備（欠け・サイズ違い）はCPUで再試行しない。
+- GPUで失敗した場合は、標準モードと同じくエラーで止める。入力の不備（欠け・サイズ違い）はGPUの失敗にしない。CPUで再実行すると、解像度が自動ならCPU向け（標準）になる。
 - 中止はエンコーダ・デコーダの1枚ごとに確認する（時間処理の1回の実行中は中断しない）。
 - `job.json` の任意項目 `mode`（`standard` / `video`）・`video_resolution`（`auto` / `standard` / `high`）。無ければ標準。動画用モードの `model_path` は `vda_s_weights.bin` で、グラフは同じフォルダーから読む。
   `result.json` には `mode`、動画用では `resolution`（自動を解決した値）・`model_input`（`[高さ,幅]`）、空きVRAMを調べた場合の `vram_free_mb` を記録する。`model_sha256` は重みファイルの値。
@@ -131,7 +141,7 @@ RTX 2070（8GB）で 6608 MiB、同時点の `nvidia-smi` の空きは 6616 MiB�
 
 ### 検証
 
-- 単体テスト（`worker/tests/vda_tests.rs`、16件）: 窓分割、最小二乗、整列、重なり補間、OpenCV・torch の補間との一致、パーセンタイル、形状と解像度の決定、偽モデルでのジョブ全体（完了・CPU切り替え・中止・入力エラー）。期待値は公式の `utils/util.py` と OpenCV 5.1 で作った。
+- 単体テスト（`worker/tests/vda_tests.rs`、16件）: 窓分割、最小二乗、整列、重なり補間、OpenCV・torch の補間との一致、パーセンタイル、形状と解像度の決定、偽モデルでのジョブ全体（完了・GPUの失敗・中止・入力エラー）。期待値は公式の `utils/util.py` と OpenCV 5.1 で作った。
 - 試作（Python、公式の整列と一致確認済み）との比較（`real_video_model_matches_the_prototype`、640×360の64フレーム）:
 
 | 解像度 | 装置 | 最大差 | 平均差 | 出力レンジ |
@@ -142,7 +152,7 @@ RTX 2070（8GB）で 6608 MiB、同時点の `nvidia-smi` の空きは 6616 MiB�
 
   518×924 の差は整列の解像度の違いだけで生じる（Python 同士で整列の解像度だけを変えた比較が最大 0.044841 で一致）。
 - 縦長の2形状は、公式 PyTorch の1窓との最大差が 518×294 で 0.00063（レンジ6.69）、924×518 で 0.0012（レンジ7.68）。
-- ワーカーexeの直接実行（RTX 2070）: 標準・高精細、縦長・4:3・1:1・1フレーム、存在しないGPU番号でのCPU切り替え、中止（終了コード2）を確認。
+- ワーカーexeの直接実行（RTX 2070）: 標準・高精細、縦長・4:3・1:1・1フレーム、中止（終了コード2）を確認。
 
 64フレーム（640×360、読み込みと画像の読み書きを含む）の実測:
 
@@ -177,6 +187,13 @@ py -3 tools/verify_live.py --aviutl2 <検証用AviUtl2> --image <静止画> --vi
 
 別に `--only video-gpu-high --video-frames 60` で高精細の指定も確認した（60枚、17.3秒、OK）。
 
+GPUの失敗でCPUへ切り替えない挙動に変えた後、同じ日・同じ本体で、静止画40枚と動画60枚について
+通常の6組と `standard-gpu-fail`・`video-gpu-fail`（組み合わせは計16件）がすべてOK。`*-gpu-fail` では、
+`status.json` に「GPUでの解析に失敗しました（DirectML を初期化できません: 887A0002）。…」が出て、
+失敗したジョブは `progress.json` が `gpu_failed`、`result.json`・`raw/`・`depth/` が無いこと、
+`retry_cpu`（「CPUで再実行」ボタンと同じ処理）で解析と配置まで完走することを確認した。
+ボタンの見た目とマウス操作、GPUの推論途中の失敗の実機再現は未確認（推論途中の失敗は偽モデルのテストのみ）。
+
 この確認で `verify_live.py` 側の注意点が2つ分かった。本体への `WM_CLOSE` は主ウィンドウだけに送る
 （子画面や内部の窓にも送ると終了しなかった）。本体のファイルログは既定（`FileLogLevel=4`）では
 ERROR が出たときだけ作られる。
@@ -207,9 +224,8 @@ ERROR が出たときだけ作られる。
 ## GPU対応の実機検証（AviUtl2 2.1.14）
 
 検証用本体へカタログ手順で導入し、`settings.json` の `device` を `cpu` / `gpu` にして画像5フレームの解析→配置を確認。
-`result.json` の `device_used` は指定どおりで、状態表示にも装置名が出た。`DEPTH_MAP_DML_DEVICE_ID=99` では
-CPUへ切り替わり、状態表示と `fallback_reason` に記録された。プラグイン画面の選択欄の見た目と操作は未確認
-（設定ファイルを直接書き換えて検証した）。
+`result.json` の `device_used` は指定どおりで、状態表示にも装置名が出た。プラグイン画面の選択欄の見た目と操作は未確認
+（設定ファイルを直接書き換えて検証した）。GPU失敗時の挙動はその後変えた（上の「GPU（DirectML）」を参照）。
 
 ## 対象の指定と終了処理（実機で確認、AviUtl2 2.1.20）
 

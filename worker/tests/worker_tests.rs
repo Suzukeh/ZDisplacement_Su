@@ -275,89 +275,99 @@ fn job_device_defaults_to_cpu_and_rejects_unknown_values() {
     assert!(Job::load(&path).is_err());
 }
 
+fn loaded(model: impl DepthModel + 'static) -> anyhow::Result<Box<dyn DepthModel>> {
+    Ok(Box::new(model))
+}
+
 #[test]
-fn cpu_result_records_device_without_fallback() {
-    let root = temp_dir("cpu_record");
-    let job = Job::load(&make_job(&root, 1, |_| {})).unwrap();
-    let mut requested = Vec::new();
-    let mut model = FallbackModel::new(job.spec.device, |device| {
-        requested.push(device);
-        Ok(Box::new(fake()) as Box<dyn DepthModel>)
-    })
-    .unwrap();
-    run(&job, &mut model).unwrap();
-    let result = read_json(&job.directory.join("result.json"));
-    assert_eq!(result["device_used"], "cpu");
-    assert!(result.get("fallback_reason").is_none());
+fn requested_device_is_loaded_once_and_recorded() {
+    for (name, device) in [("cpu", Device::Cpu), ("gpu", Device::Gpu)] {
+        let root = temp_dir(&format!("record_{name}"));
+        let job = Job::load(&make_job(&root, 1, |v| v["device"] = name.into())).unwrap();
+        let mut requested = Vec::new();
+        let outcome = run_standard(&job, |device| {
+            requested.push(device);
+            loaded(fake())
+        });
+        assert_eq!(conclude(&job, outcome), EXIT_OK);
+        assert_eq!(requested, [device]);
+        let result = read_json(&job.directory.join("result.json"));
+        assert_eq!(result["device_used"], name);
+        assert!(result.get("fallback_reason").is_none());
+        let progress = read_json(&job.directory.join("progress.json"));
+        assert_eq!(progress["message"], "");
+    }
+}
+
+/// 失敗したジョブは result.json を残さず、書きかけの作業ファイルも残さない。
+fn assert_failed(job: &Job, stage: &str, reason: &str) {
     let progress = read_json(&job.directory.join("progress.json"));
-    assert_eq!(progress["message"], "");
-    drop(model);
-    assert_eq!(requested, [Device::Cpu]);
+    assert_eq!(progress["status"], "error", "{progress}");
+    assert_eq!(progress["stage"], stage, "{progress}");
+    assert!(
+        progress["message"].as_str().unwrap().contains(reason),
+        "{progress}"
+    );
+    assert!(!job.directory.join("result.json").exists());
+    assert!(!job.directory.join("raw").exists());
+    assert!(!job.spec.output_dir.exists());
 }
 
 #[test]
-fn working_gpu_is_recorded() {
-    let root = temp_dir("gpu_record");
-    let job = Job::load(&make_job(&root, 1, |v| v["device"] = "gpu".into())).unwrap();
-    let mut model = FallbackModel::new(job.spec.device, |_| {
-        Ok(Box::new(fake()) as Box<dyn DepthModel>)
-    })
-    .unwrap();
-    run(&job, &mut model).unwrap();
-    let result = read_json(&job.directory.join("result.json"));
-    assert_eq!(result["device_used"], "gpu");
-    assert!(result.get("fallback_reason").is_none());
-}
-
-#[test]
-fn gpu_load_failure_falls_back_to_cpu() {
+fn gpu_load_failure_stops_without_switching_to_cpu() {
     let root = temp_dir("gpu_load");
     let job = Job::load(&make_job(&root, 2, |v| v["device"] = "gpu".into())).unwrap();
-    let mut model = FallbackModel::new(job.spec.device, |device| match device {
-        Device::Gpu => Err(anyhow::anyhow!("no adapter")),
-        Device::Cpu => Ok(Box::new(fake()) as Box<dyn DepthModel>),
-    })
-    .unwrap();
-    assert_eq!(run(&job, &mut model).unwrap(), Outcome::Completed);
-    let result = read_json(&job.directory.join("result.json"));
-    assert_eq!(result["device_used"], "cpu");
-    let reason = result["fallback_reason"].as_str().unwrap();
-    assert!(reason.contains("no adapter"), "{reason}");
-    let progress = read_json(&job.directory.join("progress.json"));
-    assert!(progress["message"].as_str().unwrap().contains("CPU"));
+    let mut requested = Vec::new();
+    let outcome = run_standard(&job, |device| {
+        requested.push(device);
+        match device {
+            Device::Gpu => Err(anyhow::anyhow!("no adapter")),
+            Device::Cpu => loaded(fake()),
+        }
+    });
+    assert_eq!(conclude(&job, outcome), EXIT_ERROR);
+    assert_eq!(requested, [Device::Gpu]);
+    assert_failed(&job, "gpu_failed", "no adapter");
 }
 
 #[test]
-fn gpu_inference_failure_retries_the_same_frame_on_cpu() {
+fn gpu_inference_failure_stops_and_removes_partial_files() {
     let root = temp_dir("gpu_infer");
     let job = Job::load(&make_job(&root, 2, |v| v["device"] = "gpu".into())).unwrap();
-    let mut model = FallbackModel::new(job.spec.device, |device| {
-        Ok(match device {
-            Device::Gpu => Box::new(FailingModel {
+    let mut requested = Vec::new();
+    // 1枚目の作業ファイルを書いた後、2枚目で失敗する。
+    let outcome = run_standard(&job, |device| {
+        requested.push(device);
+        match device {
+            Device::Gpu => loaded(FailingModel {
                 inner: fake(),
                 fail_at: 2,
-            }) as Box<dyn DepthModel>,
-            Device::Cpu => Box::new(fake()),
-        })
-    })
-    .unwrap();
-    assert_eq!(run(&job, &mut model).unwrap(), Outcome::Completed);
-    let result = read_json(&job.directory.join("result.json"));
-    assert_eq!(result["device_used"], "cpu");
-    let reason = result["fallback_reason"].as_str().unwrap();
-    assert!(reason.contains("device removed"), "{reason}");
-    assert!(job.spec.output_dir.join("depth_000001.png").is_file());
+            }),
+            Device::Cpu => loaded(fake()),
+        }
+    });
+    assert_eq!(conclude(&job, outcome), EXIT_ERROR);
+    assert_eq!(requested, [Device::Gpu]);
+    assert_failed(&job, "gpu_failed", "device removed");
 }
 
 #[test]
-fn cpu_failure_is_still_an_error() {
-    let failed = FallbackModel::new(Device::Gpu, |_| Err(anyhow::anyhow!("broken model")));
-    assert!(failed.is_err());
+fn cpu_failure_is_a_plain_error() {
+    let root = temp_dir("cpu_infer");
+    let job = Job::load(&make_job(&root, 2, |_| {})).unwrap();
+    let outcome = run_standard(&job, |_| {
+        loaded(FailingModel {
+            inner: fake(),
+            fail_at: 2,
+        })
+    });
+    assert_eq!(conclude(&job, outcome), EXIT_ERROR);
+    assert_failed(&job, "error", "device removed");
 }
 
 /// ONNX Runtime が返すWindowsのエラー文はCP932で、UTF-8として読むと文字化けする。
 #[test]
-fn fallback_reason_drops_mojibake() {
+fn error_reason_drops_mojibake() {
     assert_eq!(
         clean_reason("code 887A0002 \u{FFFD}I\u{FFFD}u"),
         "code 887A0002"
@@ -392,19 +402,38 @@ fn real_model_gpu_matches_cpu() {
     assert!(max < 1e-2, "CPU/GPU differ: {max}");
 }
 
-/// 存在しないアダプター番号を指定すると、DirectML の初期化が失敗してCPUへ切り替わる。
+/// 実エンジン: 存在しないアダプター番号を指定すると DirectML の初期化が失敗する。
+/// exe は CPU に切り替えず、gpu_failed を残して異常終了する。
+/// 初期化の時点で失敗するのでモデルの中身は読まれず、実モデルは要らない。
+fn assert_exe_reports_gpu_failure(job_path: &Path) {
+    let status = std::process::Command::new(env!("CARGO_BIN_EXE_depth_map_worker"))
+        .arg("--job")
+        .arg(job_path)
+        .env(DML_DEVICE_ENV, "99")
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(EXIT_ERROR));
+    let job = Job::load(job_path).unwrap();
+    assert_failed(&job, "gpu_failed", "DirectML");
+}
+
 #[test]
-fn real_model_missing_adapter_falls_back_to_cpu() {
-    let Some(path) = std::env::var_os("DEPTH_MAP_MODEL") else {
-        eprintln!("DEPTH_MAP_MODEL 未指定のため省略");
-        return;
-    };
-    let path = Path::new(&path);
-    let mut model =
-        FallbackModel::new(Device::Gpu, |device| load_onnx(path, device, Some(99))).unwrap();
-    assert_eq!(model.device_used(), Device::Cpu);
-    let reason = model.fallback_reason().unwrap().to_string();
-    assert!(reason.contains("DirectML"), "{reason}");
-    let image = RgbImage::from_pixel(64, 64, image::Rgb([10, 120, 200]));
-    assert_eq!(model.infer(&image).unwrap().dimensions(), (64, 64));
+fn exe_stops_on_a_missing_adapter_in_standard_mode() {
+    let root = temp_dir("exe_standard");
+    assert_exe_reports_gpu_failure(&make_job(&root, 1, |v| v["device"] = "gpu".into()));
+}
+
+#[test]
+fn exe_stops_on_a_missing_adapter_in_video_mode() {
+    let root = temp_dir("exe_video");
+    let path = make_job(&root, 1, |v| {
+        v["device"] = "gpu".into();
+        v["mode"] = "video".into();
+        v["video_resolution"] = "standard".into();
+    });
+    // 100x10 の横長なので、294x518 のグラフ3つがあるように見せる。
+    for kind in ["enc3", "temporal", "decoder"] {
+        std::fs::write(root.join(format!("vda_s_{kind}_294x518.onnx")), b"fake").unwrap();
+    }
+    assert_exe_reports_gpu_failure(&path);
 }

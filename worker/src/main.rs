@@ -2,8 +2,7 @@
 //! 終了コード: 0=完了, 2=中止, 1=異常（理由は progress.json の message と標準エラー）。
 use depth_map_core::job::{Device, Mode, VideoResolution};
 use depth_map_worker::{
-    DML_DEVICE_ENV, EXIT_CANCELLED, EXIT_ERROR, EXIT_OK, FallbackModel, Job, Outcome, load_onnx,
-    run,
+    DML_DEVICE_ENV, EXIT_ERROR, Job, Outcome, conclude, load_onnx, run_standard,
     vda::{OnnxVideo, VideoModel, run_video},
     vram,
 };
@@ -38,15 +37,7 @@ fn main() {
     let result = job
         .progress("running", "loading_model", 0, "")
         .and_then(|()| execute(&job));
-    match result {
-        Ok(Outcome::Completed) => std::process::exit(EXIT_OK),
-        Ok(Outcome::Cancelled) => std::process::exit(EXIT_CANCELLED),
-        Err(error) => {
-            let _ = job.progress("error", "error", 0, &format!("{error:#}"));
-            eprintln!("depth worker: {error:#}");
-            std::process::exit(EXIT_ERROR);
-        }
-    }
+    std::process::exit(conclude(&job, result));
 }
 
 fn execute(job: &Job) -> anyhow::Result<Outcome> {
@@ -56,12 +47,7 @@ fn execute(job: &Job) -> anyhow::Result<Outcome> {
         .and_then(|value| value.trim().parse().ok());
     let model_path = job.spec.model_path.clone();
     match job.spec.mode {
-        Mode::Standard => {
-            let mut model = FallbackModel::new(job.spec.device, move |device| {
-                load_onnx(&model_path, device, dml_device)
-            })?;
-            run(job, &mut model)
-        }
+        Mode::Standard => run_standard(job, |device| load_onnx(&model_path, device, dml_device)),
         Mode::Video => {
             // 空きVRAMは「自動」かつGPUのときだけ使う。モデルを読み込む前に調べる。
             let free_vram = (job.spec.device == Device::Gpu

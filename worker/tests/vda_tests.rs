@@ -2,7 +2,7 @@
 //! 期待値は公式実装（utils/util.py・video_depth.py の commit 4f5ae23）と OpenCV 5.1 で作った。
 use depth_map_core::job::{Device, VideoResolution};
 use depth_map_worker::vda::*;
-use depth_map_worker::{Job, Outcome};
+use depth_map_worker::{EXIT_ERROR, Job, Outcome, conclude};
 use image::RgbImage;
 use std::path::{Path, PathBuf};
 
@@ -312,74 +312,77 @@ fn video_job_writes_every_frame_and_records_mode() {
     assert_eq!(progress["completed_frames"], 25);
 }
 
-#[test]
-fn gpu_failure_restarts_on_cpu_and_resolves_auto_again() {
-    let root = temp_dir("fallback");
-    let job = make_job(&root, 3, "gpu", "auto");
-    let mut loads = Vec::new();
-    run_video(&job, Some(8 << 30), |device, shape| {
-        loads.push((device, shape.height));
-        Ok(Box::new(Fake {
-            shape,
-            decodes: 0,
-            fail_at: (device == Device::Gpu).then_some(2),
-        }))
-    })
-    .unwrap();
-    assert_eq!(loads, vec![(Device::Gpu, 518), (Device::Cpu, 294)]);
-    assert_depth_pngs(&job, 3);
-    let result = read_json(&job.directory.join("result.json"));
-    assert_eq!(result["device_used"], "cpu");
-    assert_eq!(result["resolution"], "standard");
+/// 失敗したジョブは result.json を残さず、書きかけの作業ファイルも残さない。
+fn assert_failed(job: &Job, stage: &str, reason: &str) {
+    let progress = read_json(&job.directory.join("progress.json"));
+    assert_eq!(progress["status"], "error", "{progress}");
+    assert_eq!(progress["stage"], stage, "{progress}");
     assert!(
-        result["fallback_reason"]
-            .as_str()
-            .unwrap()
-            .contains("device removed")
+        progress["message"].as_str().unwrap().contains(reason),
+        "{progress}"
     );
+    assert!(!job.directory.join("result.json").exists());
+    assert!(!job.directory.join("raw").exists());
+    assert!(!job.spec.output_dir.exists());
 }
 
 #[test]
-fn explicit_high_resolution_is_kept_when_the_gpu_cannot_load() {
-    let root = temp_dir("high");
+fn gpu_load_failure_stops_a_video_job_without_switching_to_cpu() {
+    let root = temp_dir("gpu_load");
     let job = make_job(&root, 2, "gpu", "high");
-    run_video(&job, None, |device, shape| {
+    let mut loads = Vec::new();
+    let outcome = run_video(&job, None, |device, shape| {
+        loads.push((device, shape.height));
         if device == Device::Gpu {
             anyhow::bail!("no adapter");
         }
-        assert_eq!((shape.height, shape.width), (518, 924));
         Ok(Box::new(Fake {
             shape,
             decodes: 0,
             fail_at: None,
         }))
-    })
-    .unwrap();
-    let result = read_json(&job.directory.join("result.json"));
-    assert_eq!(
-        (&result["resolution"], &result["device_used"]),
-        (&"high".into(), &"cpu".into())
-    );
+    });
+    assert_eq!(conclude(&job, outcome), EXIT_ERROR);
+    assert_eq!(loads, vec![(Device::Gpu, 518)]);
+    assert_failed(&job, "gpu_failed", "no adapter");
 }
 
 #[test]
-fn cpu_failure_is_an_error() {
+fn gpu_inference_failure_stops_a_video_job_and_removes_partial_files() {
+    let root = temp_dir("gpu_infer");
+    // 2つ目の窓の途中で失敗させ、確定済みフレームの作業ファイルがある状態にする。
+    let job = make_job(&root, 25, "gpu", "auto");
+    let mut loads = Vec::new();
+    let outcome = run_video(&job, Some(8 << 30), |device, shape| {
+        loads.push((device, shape.height));
+        Ok(Box::new(Fake {
+            shape,
+            decodes: 0,
+            fail_at: (device == Device::Gpu).then_some(WINDOW + 2),
+        }))
+    });
+    assert_eq!(conclude(&job, outcome), EXIT_ERROR);
+    assert_eq!(loads, vec![(Device::Gpu, 518)]);
+    assert_failed(&job, "gpu_failed", "device removed");
+}
+
+#[test]
+fn cpu_failure_is_a_plain_error() {
     let root = temp_dir("error");
     let job = make_job(&root, 2, "cpu", "auto");
-    let error = run_video(&job, None, |_, shape| {
+    let outcome = run_video(&job, None, |_, shape| {
         Ok(Box::new(Fake {
             shape,
             decodes: 0,
             fail_at: Some(1),
         }))
-    })
-    .unwrap_err();
-    assert!(format!("{error:#}").contains("device removed"));
-    assert!(!job.directory.join("result.json").exists());
+    });
+    assert_eq!(conclude(&job, outcome), EXIT_ERROR);
+    assert_failed(&job, "error", "device removed");
 }
 
 #[test]
-fn input_errors_are_not_retried_on_cpu() {
+fn input_errors_are_not_gpu_failures() {
     let root = temp_dir("input");
     let job = make_job(&root, 3, "gpu", "standard");
     RgbImage::new(32, 32)
@@ -397,6 +400,8 @@ fn input_errors_are_not_retried_on_cpu() {
     .unwrap_err();
     assert!(format!("{error:#}").contains("size changed"), "{error:#}");
     assert_eq!(loads, 1);
+    assert_eq!(conclude(&job, Err(error)), EXIT_ERROR);
+    assert_failed(&job, "error", "size changed");
 }
 
 #[test]

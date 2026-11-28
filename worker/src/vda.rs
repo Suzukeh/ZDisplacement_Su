@@ -8,8 +8,8 @@
 //! 公式との違いは、窓の整列をモデル解像度で行い、元の大きさへの拡大を最後に回す点
 //! （メモリと時間の節約。差は docs/DEVELOPMENT.md の検証結果を参照）。
 use crate::{
-    FALLBACK_NOTICE, Job, MEAN, Outcome, RunRecord, STD, directml, environment, normalize,
-    open_session, report_fallback, write_result,
+    Job, MEAN, Outcome, RunRecord, STD, directml, environment, model_error, normalize,
+    open_session, write_result,
 };
 use anyhow::{Context, Result, ensure};
 use depth_map_core::job::{Device, Mode, VideoResolution};
@@ -368,7 +368,7 @@ pub fn resolve_resolution(
     }
 }
 
-/// 推論の失敗（CPUでやり直す対象）と、それ以外（入力やファイルの問題）を分ける。
+/// 推論の失敗（GPUなら GPU の失敗として扱う）と、それ以外（入力やファイルの問題）を分ける。
 pub enum Failure {
     Model(anyhow::Error),
     Other(anyhow::Error),
@@ -455,127 +455,110 @@ fn read_floats(path: &Path) -> Result<Vec<f32>> {
 
 /// 動画用モードのジョブ全体。`load` は指定装置・形状のモデルを作る。
 ///
-/// GPUで失敗したら CPU で最初からやり直す。解像度が自動なら CPU 向けに決め直すため、
-/// 1本のマップに異なる解像度の結果が混ざらない。
-pub fn run_video<F>(job: &Job, free_vram: Option<u64>, mut load: F) -> Result<Outcome>
+/// GPUで失敗した場合は CPU でやり直さず、`GpuFailure` を返す。
+pub fn run_video<F>(job: &Job, free_vram: Option<u64>, load: F) -> Result<Outcome>
 where
-    F: FnMut(Device, ModelShape) -> Result<Box<dyn VideoModel>>,
+    F: FnOnce(Device, ModelShape) -> Result<Box<dyn VideoModel>>,
 {
     let total = job.spec.frame_count;
     job.prepare()?;
     let (width, height) =
         image::image_dimensions(job.frame_path(0)).context("frame_000000.png を読めません")?;
-    let mut device = job.spec.device;
-    let mut reason: Option<String> = None;
-    loop {
-        let resolution = resolve_resolution(job.spec.video_resolution, device, free_vram);
-        let shape = model_shape(resolution, width, height);
-        let fallback = reason.is_some();
-        let (mut low, mut high) = (f32::INFINITY, f32::NEG_INFINITY);
-        // モデルはこの式の中で破棄し、GPUのメモリを解放してから CPU 版を読み込む。
-        let attempt = load(device, shape)
-            .map_err(Failure::Model)
-            .and_then(|mut model| {
-                let mut shown = None;
-                video_depths(
-                    total,
-                    shape,
-                    model.as_mut(),
-                    |index| {
-                        let image = job.read_frame(index)?;
-                        ensure!(
-                            image.dimensions() == (width, height),
-                            "input frame size changed at frame_{index:06}.png: {:?} != {:?}",
-                            image.dimensions(),
-                            (width, height)
-                        );
-                        Ok(image)
-                    },
-                    |done, number, windows| {
-                        if job.cancelled() {
-                            job.progress("cancelled", "cancelled", done, "cancel.flag detected")?;
-                            return Ok(false);
-                        }
-                        if shown != Some(number) {
-                            shown = Some(number);
-                            let message = if fallback {
-                                FALLBACK_NOTICE.to_string()
-                            } else {
-                                format!("動画用モードで解析中（区間 {}/{windows}）", number + 1)
-                            };
-                            job.progress("running", "inference", done, &message)?;
-                        }
-                        Ok(true)
-                    },
-                    |index, depth| {
-                        let mut bytes = Vec::with_capacity(depth.len() * 4);
-                        for &value in depth {
-                            if value.is_finite() {
-                                low = low.min(value);
-                                high = high.max(value);
-                            }
-                            bytes.extend_from_slice(&value.to_le_bytes());
-                        }
-                        Ok(std::fs::write(job.raw_path(index), bytes)?)
-                    },
-                )
-            });
-        match attempt {
-            Ok(false) => return Ok(Outcome::Cancelled),
-            Ok(true) => {}
-            Err(Failure::Model(error)) if device == Device::Gpu => {
-                reason = Some(report_fallback(&error));
-                device = Device::Cpu;
-                job.progress("running", "loading_model", 0, FALLBACK_NOTICE)?;
-                continue;
-            }
-            Err(Failure::Model(error) | Failure::Other(error)) => return Err(error),
-        }
-        ensure!(low.is_finite(), "model produced no finite depth values");
-        let mut histogram = Histogram::new(low, high);
-        for index in 0..total {
-            histogram.add(&read_floats(&job.raw_path(index))?);
-        }
-        let (low, high) = (
-            histogram.quantile(LOW_QUANTILE),
-            histogram.quantile(HIGH_QUANTILE),
-        );
-        for index in 0..total {
-            let depth = resize_aligned(
-                &read_floats(&job.raw_path(index))?,
-                shape.width as usize,
-                shape.height as usize,
-                width as usize,
-                height as usize,
+    let device = job.spec.device;
+    let resolution = resolve_resolution(job.spec.video_resolution, device, free_vram);
+    let shape = model_shape(resolution, width, height);
+    let (mut low, mut high) = (f32::INFINITY, f32::NEG_INFINITY);
+    let mut model = load(device, shape).map_err(|e| model_error(device, e))?;
+    let mut shown = None;
+    let completed = video_depths(
+        total,
+        shape,
+        model.as_mut(),
+        |index| {
+            let image = job.read_frame(index)?;
+            ensure!(
+                image.dimensions() == (width, height),
+                "input frame size changed at frame_{index:06}.png: {:?} != {:?}",
+                image.dimensions(),
+                (width, height)
             );
-            let gray = depth
-                .iter()
-                .flat_map(|&v| [normalize(v, low, high); 3])
-                .collect();
-            job.save_depth(index, width, height, gray)?;
-        }
-        let mut extra = serde_json::json!({
-            "mode": Mode::Video,
-            "resolution": resolution,
-            "model_input": [shape.height, shape.width],
-        });
-        if let Some(free) = free_vram {
-            extra["vram_free_mb"] = (free >> 20).into();
-        }
-        write_result(
-            job,
-            &RunRecord {
-                width,
-                height,
-                low,
-                high,
-                device,
-                reason: reason.as_deref(),
-                extra,
-            },
-        )?;
-        return Ok(Outcome::Completed);
+            Ok(image)
+        },
+        |done, number, windows| {
+            if job.cancelled() {
+                job.progress("cancelled", "cancelled", done, "cancel.flag detected")?;
+                return Ok(false);
+            }
+            if shown != Some(number) {
+                shown = Some(number);
+                let message = format!("動画用モードで解析中（区間 {}/{windows}）", number + 1);
+                job.progress("running", "inference", done, &message)?;
+            }
+            Ok(true)
+        },
+        |index, depth| {
+            let mut bytes = Vec::with_capacity(depth.len() * 4);
+            for &value in depth {
+                if value.is_finite() {
+                    low = low.min(value);
+                    high = high.max(value);
+                }
+                bytes.extend_from_slice(&value.to_le_bytes());
+            }
+            Ok(std::fs::write(job.raw_path(index), bytes)?)
+        },
+    )
+    .map_err(|failure| match failure {
+        Failure::Model(error) => model_error(device, error),
+        Failure::Other(error) => error,
+    })?;
+    // PNGへ変換する前に、GPUのメモリを解放する。
+    drop(model);
+    if !completed {
+        return Ok(Outcome::Cancelled);
     }
+    ensure!(low.is_finite(), "model produced no finite depth values");
+    let mut histogram = Histogram::new(low, high);
+    for index in 0..total {
+        histogram.add(&read_floats(&job.raw_path(index))?);
+    }
+    let (low, high) = (
+        histogram.quantile(LOW_QUANTILE),
+        histogram.quantile(HIGH_QUANTILE),
+    );
+    for index in 0..total {
+        let depth = resize_aligned(
+            &read_floats(&job.raw_path(index))?,
+            shape.width as usize,
+            shape.height as usize,
+            width as usize,
+            height as usize,
+        );
+        let gray = depth
+            .iter()
+            .flat_map(|&v| [normalize(v, low, high); 3])
+            .collect();
+        job.save_depth(index, width, height, gray)?;
+    }
+    let mut extra = serde_json::json!({
+        "mode": Mode::Video,
+        "resolution": resolution,
+        "model_input": [shape.height, shape.width],
+    });
+    if let Some(free) = free_vram {
+        extra["vram_free_mb"] = (free >> 20).into();
+    }
+    write_result(
+        job,
+        &RunRecord {
+            width,
+            height,
+            low,
+            high,
+            extra,
+        },
+    )?;
+    Ok(Outcome::Completed)
 }
 
 /// ONNX Runtime（CPU または DirectML）で動く VDA Small。

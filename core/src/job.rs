@@ -11,8 +11,40 @@ use std::path::{Path, PathBuf};
 pub enum Device {
     #[default]
     Cpu,
-    /// DirectML（DirectX 12 対応GPU）。使えなければワーカーが CPU へ切り替える。
+    /// DirectML（DirectX 12 対応GPU）。使えなければ解析はエラーになる（CPUへは切り替えない）。
     Gpu,
+}
+
+/// GPUの初期化・推論に失敗して解析を止めた場合の、progress.json の stage。
+pub const GPU_FAILED_STAGE: &str = "gpu_failed";
+
+/// progress.json が GPU の失敗を示すなら、CPUでの再実行を勧める案内文を返す。
+pub fn gpu_failure_guide(progress: &str) -> Option<String> {
+    /// 案内の続きが読めるように、原因はこの文字数までにする（全文は worker_stderr.log）。
+    const REASON_CHARS: usize = 160;
+    let value: serde_json::Value = serde_json::from_str(progress).ok()?;
+    if value["status"] != "error" || value["stage"] != GPU_FAILED_STAGE {
+        return None;
+    }
+    let message = value["message"].as_str().unwrap_or_default();
+    let mut reason = message.split_whitespace().collect::<Vec<_>>().join(" ");
+    // ONNX Runtime のWindowsのエラーは「ビルド元のパス!アドレス: … tid(xxx) コード 説明」の形。
+    // 先頭の「何に失敗したか」と、tid より後ろだけを残す。
+    if let Some((what, rest)) = reason.split_once(": ")
+        && let Some((_, thread)) = rest.split_once(" tid(")
+        && let Some((_, detail)) = thread.split_once(") ")
+    {
+        reason = format!("{what}: {detail}");
+    }
+    if reason.is_empty() {
+        reason = "原因を取得できません".into();
+    } else if reason.chars().count() > REASON_CHARS {
+        reason = reason.chars().take(REASON_CHARS).chain(['…']).collect();
+    }
+    Some(format!(
+        "GPUでの解析に失敗しました（{reason}）。「CPUで再実行」を押すか、\
+         「実行環境と保存先」の「解析に使う装置」を CPU に切り替えて、もう一度『解析して保存』を実行してください"
+    ))
 }
 
 /// 解析モード。指定が無い設定・ジョブ・結果は標準（v1.0.x の挙動）。
@@ -114,9 +146,6 @@ pub struct WorkerResult {
     /// 推論に実際に使った装置。
     #[serde(default)]
     pub device_used: Device,
-    /// GPUを指定したのに CPU へ切り替えた場合の理由。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub fallback_reason: Option<String>,
     /// 使った解析モード。
     #[serde(default)]
     pub mode: Mode,
@@ -128,10 +157,9 @@ pub struct WorkerResult {
 impl WorkerResult {
     /// 状態表示用の、使った装置の説明。
     pub fn device_note(&self) -> &'static str {
-        match (self.device_used, &self.fallback_reason) {
-            (Device::Gpu, _) => "GPU（DirectML）で解析",
-            (Device::Cpu, None) => "CPUで解析",
-            (Device::Cpu, Some(_)) => "GPUを使えなかったためCPUで解析（理由は result.json）",
+        match self.device_used {
+            Device::Gpu => "GPU（DirectML）で解析",
+            Device::Cpu => "CPUで解析",
         }
     }
 

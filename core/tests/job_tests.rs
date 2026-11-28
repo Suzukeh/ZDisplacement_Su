@@ -37,7 +37,6 @@ fn result() -> WorkerResult {
         source_hash: j.source_hash,
         model_sha256: "a".repeat(64),
         device_used: Device::Cpu,
-        fallback_reason: None,
         mode: Mode::Standard,
         resolution: None,
     }
@@ -159,22 +158,71 @@ fn job_device_is_optional_and_defaults_to_cpu() {
 }
 
 #[test]
-fn result_reports_the_device_used_and_the_fallback() {
+fn result_reports_the_device_used_and_old_results_still_load() {
     // 旧ワーカー・保存済みプロジェクトの結果には device_used が無い（CPUで解析されたもの）。
     let mut value = serde_json::to_value(result()).unwrap();
-    let object = value.as_object_mut().unwrap();
-    object.remove("device_used");
-    object.remove("fallback_reason");
-    let mut old: WorkerResult = serde_json::from_value(value).unwrap();
+    value.as_object_mut().unwrap().remove("device_used");
+    let mut old: WorkerResult = serde_json::from_value(value.clone()).unwrap();
     assert_eq!(old.device_used, Device::Cpu);
-    assert!(old.fallback_reason.is_none());
     assert!(old.validate(&job(), false).is_ok());
     assert_eq!(old.device_note(), "CPUで解析");
     old.device_used = Device::Gpu;
     assert_eq!(old.device_note(), "GPU（DirectML）で解析");
-    old.device_used = Device::Cpu;
-    old.fallback_reason = Some("DirectML error".into());
-    assert!(old.device_note().contains("GPUを使えなかったためCPUで解析"));
+
+    // CPUへ自動で切り替えていた版の fallback_reason は、読めるが書き戻さない。
+    value["fallback_reason"] = "DirectML error".into();
+    let old: WorkerResult = serde_json::from_value(value).unwrap();
+    assert!(old.validate(&job(), false).is_ok());
+    let written = serde_json::to_value(&old).unwrap();
+    assert!(written.get("fallback_reason").is_none());
+}
+
+#[test]
+fn gpu_failure_is_explained_with_a_cpu_suggestion() {
+    let progress = |status: &str, stage: &str, message: &str| {
+        serde_json::json!({"status": status, "stage": stage, "completed_frames": 0,
+            "total_frames": 5, "message": message})
+        .to_string()
+    };
+    let guide = gpu_failure_guide(&progress(
+        "error",
+        GPU_FAILED_STAGE,
+        "推論に失敗しました:\r\n  device removed",
+    ))
+    .unwrap();
+    assert!(
+        guide.starts_with("GPUでの解析に失敗しました（推論に失敗しました: device removed）"),
+        "{guide}"
+    );
+    assert!(guide.contains("CPU に切り替えて"), "{guide}");
+    assert!(guide.contains("『解析して保存』"), "{guide}");
+    assert!(guide.contains("「CPUで再実行」"), "{guide}");
+
+    // ONNX Runtime のWindowsのエラーは、ビルド元のパスとアドレスが先に付く。案内では
+    // それを省いて、何に失敗したかとエラーコードを残す。
+    let ort = progress(
+        "error",
+        GPU_FAILED_STAGE,
+        r"DirectML を初期化できません: D:\a\ort-artifacts\onnxruntime\core\providers\dml\dml_provider_factory.cc(515)\depth_map_worker.exe!00007FF7C65FECDD: (caller: 00007FF7C65FCAD4) Exception(1) tid(634) 887A0002",
+    );
+    let guide = gpu_failure_guide(&ort).unwrap();
+    assert!(
+        guide.starts_with("GPUでの解析に失敗しました（DirectML を初期化できません: 887A0002）"),
+        "{guide}"
+    );
+
+    // 長い原因は要約し、案内が読めるようにする。
+    let long = gpu_failure_guide(&progress("error", GPU_FAILED_STAGE, &"あ".repeat(500))).unwrap();
+    assert!(long.chars().count() < 300, "{long}");
+    assert!(long.contains('…'), "{long}");
+
+    // GPU以外の失敗や、壊れた progress.json は対象外。
+    assert_eq!(gpu_failure_guide(&progress("error", "error", "x")), None);
+    assert_eq!(
+        gpu_failure_guide(&progress("running", GPU_FAILED_STAGE, "")),
+        None
+    );
+    assert_eq!(gpu_failure_guide("{"), None);
 }
 
 #[test]

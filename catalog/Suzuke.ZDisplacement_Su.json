@@ -322,11 +322,11 @@
       "file": [
         {
           "path": "{pluginsDir}/ZDisplacement_Su/depth_map_su.aux2",
-          "XXH3_128": "7ec9400cad5b15feb81d93fb54ea58a3"
+          "XXH3_128": "ebf16c09112c6524822ced6e025375a3"
         },
         {
           "path": "{pluginsDir}/ZDisplacement_Su/depth_map_worker.exe",
-          "XXH3_128": "48fc4119a485184a805606d374d499d9"
+          "XXH3_128": "39716ec094a97d6419de775e9e24036f"
         },
         {
           "path": "{pluginsDir}/ZDisplacement_Su/DirectML.dll",
