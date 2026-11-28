@@ -27,3 +27,17 @@ impl SourceSnapshot {
             || self.apply_effects != current.apply_effects
     }
 }
+
+/// 解析対象にするオブジェクトを、ホストの選択状態から1件に決める。
+///
+/// AviUtl2 の通常クリックはオブジェクト設定ウィンドウの対象（フォーカス）を変えるだけで、
+/// 選択一覧（複数選択用）には入らない。そのため選択が0件ならフォーカスを対象にする。
+pub fn pick_target<T: Copy>(selected: &[T], focused: Option<T>) -> anyhow::Result<T> {
+    match (selected, focused) {
+        ([one], _) => Ok(*one),
+        ([], Some(focused)) => Ok(focused),
+        _ => anyhow::bail!(
+            "解析するオブジェクトをクリックして選んでください（複数選択中は1つにしてください）"
+        ),
+    }
+}

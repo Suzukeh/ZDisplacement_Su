@@ -1,4 +1,7 @@
-use crate::job::{ProjectData, Settings};
+use crate::{
+    job::{ProjectData, Settings},
+    pending::Pending,
+};
 use aviutl2::{
     AnyResult,
     generic::{
@@ -20,7 +23,8 @@ pub static EDIT: GlobalEditHandle = GlobalEditHandle::new();
 pub static GENERATION: AtomicU64 = AtomicU64::new(0);
 pub static DIRTY: AtomicU64 = AtomicU64::new(0);
 pub static SHUTDOWN: AtomicBool = AtomicBool::new(false);
-pub static RENDER_REQUESTED: AtomicBool = AtomicBool::new(false);
+/// ホストへ出して callback がまだ返っていないレンダリング要求。
+pub static RENDERS: Pending = Pending::new();
 static DRIVER_EXITED: AtomicBool = AtomicBool::new(false);
 static DATA: OnceLock<Mutex<ProjectData>> = OnceLock::new();
 static COMMANDS: Mutex<VecDeque<Command>> = Mutex::new(VecDeque::new());
@@ -28,9 +32,9 @@ static CONTEXT: OnceLock<egui::Context> = OnceLock::new();
 pub static LOAD_ERROR: Mutex<Option<String>> = Mutex::new(None);
 const PROJECT_KEY: &str = "DepthMap_Su.v1";
 
-#[derive(Debug, Clone, Copy)]
 pub enum Command {
-    Capture,
+    /// オブジェクトメニューで確定した対象。メニューを実行した時点で取得する。
+    Capture(Box<Result<crate::host::Target, String>>),
     Analyze,
     Cancel,
     Place,
@@ -136,7 +140,13 @@ impl GenericPlugin for DepthMapPlugin {
         self.driver = Some(std::thread::spawn(move || {
             while !SHUTDOWN.load(Ordering::SeqCst) {
                 if let Ok(mut app) = app.lock() {
-                    app.tick();
+                    // 本体が画面を壊し始めたら解析をやめる。Drop まで待つと、他のプラグインが
+                    // 先に終了処理で時間を使う構成では、ワーカーの完了まで本体が残った。
+                    if crate::detach::host_closing() {
+                        app.shutdown();
+                    } else {
+                        app.tick();
+                    }
                 }
                 if let Some(ctx) = CONTEXT.get() {
                     ctx.request_repaint();
@@ -152,13 +162,19 @@ impl GenericPlugin for DepthMapPlugin {
                 Ok(handle) => {
                     if let Err(e) = registry.register_window_client("深度マップ_Su", &handle) {
                         aviutl2::tracing::error!("画面の登録に失敗: {e}");
+                    } else if !watch_host_window(&handle) {
+                        aviutl2::tracing::warn!("画面の入れ物を監視できません");
                     }
                 }
                 Err(e) => aviutl2::tracing::error!("画面の初期化に失敗: {e}"),
             }
         }
+        // 右クリックしたオブジェクトは、メニュー実行中だけ「選択」に入る。駆動スレッドで
+        // 後から読むと消えていて、別のオブジェクト（設定画面の対象）を取ってしまう。
+        // 駆動スレッドがメインスレッド待ちのことがあるため、ここでは app をロックしない。
         registry.register_object_menu("深度マップ_Su\\解析対象にする", || {
-            enqueue(Command::Capture)
+            let target = crate::host::selected(true).map_err(|e| format!("{e:#}"));
+            enqueue(Command::Capture(Box::new(target)))
         });
         registry.register_edit_menu("深度マップ_Su\\選択を解析", || {
             enqueue(Command::Analyze)
@@ -240,17 +256,34 @@ impl Drop for DepthMapPlugin {
                 let _ = driver.join();
             }
         }
-        if let Ok(mut app) = self.app.lock() {
+        // 駆動スレッドが止まらなかった場合はロックを持ったままなので、待たない。
+        let app = if DRIVER_EXITED.load(Ordering::SeqCst) {
+            self.app.lock().ok()
+        } else {
+            self.app.try_lock().ok()
+        };
+        if let Some(mut app) = app {
             app.shutdown();
         }
+        crate::detach::uninstall();
         drop(self.window.take());
-        // callbackがDLLのアンロード後に呼ばれないよう、ロック無しで待機する。
-        if RENDER_REQUESTED.load(Ordering::SeqCst) && EDIT.is_ready() {
-            EDIT.wait_rendering_task();
+        // callbackがDLLのアンロード後に呼ばれないよう、自分の未完了の要求だけを上限付きで待つ。
+        // ホストの wait_rendering_task は終了処理中に呼ぶと戻らず、本体のプロセスが残った。
+        if !RENDERS.wait_idle(std::time::Duration::from_secs(3)) {
+            aviutl2::tracing::warn!("未完了のレンダリング要求を残して終了します");
         }
     }
 }
 aviutl2::register_generic_plugin!(DepthMapPlugin);
+
+/// 登録でホストの入れ物に入った画面を監視し、本体の終了時の panic を防ぐ（`detach`）。
+fn watch_host_window(handle: &aviutl2_eframe::EframeWindowHandle) -> bool {
+    use aviutl2::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    match handle.window_handle().map(|h| h.as_raw()) {
+        Ok(RawWindowHandle::Win32(window)) => crate::detach::install(window.hwnd.get()),
+        _ => false,
+    }
+}
 
 /// このプラグイン（.aux2）が置かれたフォルダー。同梱の推論ワーカーを探すのに使う。
 fn module_folder() -> Option<PathBuf> {

@@ -1,6 +1,6 @@
 //! AviUtl2 APIへの窓口。ホストAPIはUI操作/ホストコールバックからだけ呼ぶ。
 use crate::{
-    core::SourceSnapshot,
+    core::{SourceSnapshot, pick_target},
     job::{SavedMap, as_number, map_items},
     plugin::{EDIT, GENERATION},
 };
@@ -41,14 +41,13 @@ pub fn selected(apply_effects: bool) -> Result<Target> {
     ensure!(EDIT.is_ready(), "プラグイン登録が完了していません");
     let generation = GENERATION.load(Ordering::SeqCst);
     EDIT.call_edit_section(move |section| -> Result<Target> {
-        let selected = section.get_selected_objects()?;
-        ensure!(
-            selected.len() == 1,
-            "解析するオブジェクトを1つ選択してください"
-        );
+        let object = pick_target(
+            &section.get_selected_objects()?,
+            section.get_focused_object()?,
+        )?;
         Ok(Target {
-            object: selected[0],
-            source: snapshot(section, selected[0], apply_effects)?,
+            object,
+            source: snapshot(section, object, apply_effects)?,
             generation,
         })
     })?

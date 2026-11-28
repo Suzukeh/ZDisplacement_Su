@@ -13,7 +13,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Child, Stdio},
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, TryLockError,
         atomic::{AtomicU64, Ordering},
         mpsc,
     },
@@ -157,13 +157,18 @@ impl DepthApp {
     fn capture(&mut self) -> Result<()> {
         ensure!(self.active.is_none(), "解析中は対象を変更できません");
         let target = host::selected(self.settings.apply_effects)?;
+        self.accept(target);
+        Ok(())
+    }
+    /// 取得済みの対象を解析対象にする。
+    fn accept(&mut self, mut target: Target) {
+        target.source.apply_effects = self.settings.apply_effects;
         self.status = format!(
             "対象: {} / {}フレーム",
             target.source.name,
             target.source.end - target.source.start + 1
         );
         self.target = Some(target);
-        Ok(())
     }
     fn start(&mut self) -> Result<()> {
         ensure!(self.active.is_none(), "すでに解析中です");
@@ -256,7 +261,11 @@ impl DepthApp {
     }
     fn command(&mut self, command: Command) -> Result<()> {
         match command {
-            Command::Capture => self.capture(),
+            Command::Capture(target) => {
+                ensure!(self.active.is_none(), "解析中は対象を変更できません");
+                self.accept((*target).map_err(anyhow::Error::msg)?);
+                Ok(())
+            }
             Command::Analyze => {
                 self.capture()?;
                 self.start()
@@ -371,12 +380,14 @@ impl DepthApp {
         let frame: u32 = (job.target.source.start + job.captured).try_into()?;
         let object = job.target.object;
         let apply_effects = job.target.source.apply_effects;
-        plugin::RENDER_REQUESTED.store(true, Ordering::SeqCst);
+        // callback と一緒に破棄されるまで未完了として数える（終了時に待つ）。
+        let pending = plugin::RENDERS.start();
         // レンダリング要求は必ず call_edit_section 内（メインスレッド）で出す。
         // 任意のスレッドから直接呼ぶと本体がアクセス違反で落ちることを実機で確認した（2026-11-18 P0）。
         // 要求自体は即座に戻り、画像はイベント通知スレッドのcallbackで届く。
         EDIT.call_edit_section(move |_section| {
             EDIT.rendering_object_video(object, frame, apply_effects, move |video| {
+                let _pending = &pending;
                 let packed = packed_rgba(video.buffer, video.width, video.height, video.pitch)
                     .map(|bytes| ImageFrame {
                         width: video.width,
@@ -545,8 +556,14 @@ impl DepthView {
 }
 impl eframe::App for DepthView {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        if let Ok(mut app) = self.app.lock() {
-            app.draw(ui);
+        // 駆動スレッドの処理中はロックの空きを待つ。ただし終了が始まったら待たない
+        // （駆動スレッドがメインスレッド待ちのままだと、画面の切り離しと相互待ちになる）。
+        while !SHUTDOWN.load(Ordering::SeqCst) && !crate::detach::host_closing() {
+            match self.app.try_lock() {
+                Ok(mut app) => return app.draw(ui),
+                Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(2)),
+                Err(TryLockError::Poisoned(_)) => return,
+            }
         }
     }
 }

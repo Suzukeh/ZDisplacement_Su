@@ -193,15 +193,15 @@
     "version": [
       {
         "version": "v1.0.0",
-        "release_date": "2026-11-27",
+        "release_date": "2026-11-28",
         "file": [
           {
             "path": "{pluginsDir}/ZDisplacement_Su/depth_map_su.aux2",
-            "XXH3_128": "9175c2bbd745593b6e8a2c929c782838"
+            "XXH3_128": "b9fcefbf69e3bb56901898d07c5d38e1"
           },
           {
             "path": "{pluginsDir}/ZDisplacement_Su/depth_map_worker.exe",
-            "XXH3_128": "1c025435dfe2bedb981dd2c872557ef4"
+            "XXH3_128": "3ee2cce41da32c5cc4cfdcca50ecfcb4"
           },
           {
             "path": "{pluginsDir}/ZDisplacement_Su/DirectML.dll",

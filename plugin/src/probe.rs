@@ -4,12 +4,11 @@
 //! 「呼出し前・関数の戻り・callback到着」の時刻とスレッドIDを `probe_log.jsonl` に追記する。
 //! 呼び出しが戻らない場合も記録が残るよう、要求は使い捨てスレッドで行い、待つ側はタイムアウトする。
 use crate::host::Target;
-use crate::plugin::{EDIT, RENDER_REQUESTED};
+use crate::plugin::{EDIT, RENDERS};
 use anyhow::{Result, bail};
 use aviutl2::generic::RenderingSceneVideo;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -79,7 +78,10 @@ pub fn probe(mode: &str, target: &Target, directory: &Path) -> Result<String> {
             let caller = tid();
             log.write("call", serde_json::json!({}));
             let cb_log = log.clone();
+            // callback と一緒に破棄されるまで未完了として数える（終了時に待つ）。
+            let pending = RENDERS.start();
             let callback = move |video: RenderingSceneVideo<'_>| {
+                let _pending = &pending;
                 let alpha = video
                     .buffer
                     .iter()
@@ -94,7 +96,6 @@ pub fn probe(mode: &str, target: &Target, directory: &Path) -> Result<String> {
                 cb_log.write("callback", value.clone());
                 let _ = done_tx.send(serde_json::json!({"cb_tid": tid(), "image": value}));
             };
-            RENDER_REQUESTED.store(true, Ordering::SeqCst);
             let result = if kind == "obj" {
                 EDIT.rendering_object_video(object, frame, apply, callback)
             } else {
