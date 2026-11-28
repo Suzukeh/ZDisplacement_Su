@@ -1,7 +1,7 @@
 //! 解析ジョブのUI。保存済みマップの再生にはこのUIも推論器も関与しない。
 use crate::{
     host::{self, Target},
-    job::{Device, JobSpec, SavedMap, Settings, WorkerResult, packed_rgba},
+    job::{Device, JobSpec, Mode, SavedMap, Settings, VideoResolution, WorkerResult, packed_rgba},
     plugin::{self, Command, DIRTY, EDIT, GENERATION, SHUTDOWN},
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -186,8 +186,11 @@ impl DepthApp {
             .cache_root
             .join(format!("map-{stamp}-{serial}"));
         fs::create_dir_all(directory.join("input"))?;
-        let mut spec = JobSpec::new(&target.source, &directory, self.settings.model.clone())?;
+        let model = self.settings.selected_model().to_path_buf();
+        let mut spec = JobSpec::new(&target.source, &directory, model)?;
         spec.device = self.settings.device;
+        spec.mode = self.settings.mode;
+        spec.video_resolution = self.settings.video_resolution;
         fs::write(
             directory.join("job.json"),
             serde_json::to_vec_pretty(&spec)?,
@@ -420,7 +423,7 @@ impl DepthApp {
             Ok(Some(map)) => {
                 self.active = None;
                 let path = map.result.output_dir.display().to_string();
-                let device = map.result.device_note();
+                let device = map.result.summary_note();
                 if let Ok(mut data) = plugin::data().lock() {
                     data.maps.push(map);
                 }
@@ -480,6 +483,7 @@ impl DepthApp {
                     && let Err(e) = self.capture() { self.status = format!("{e:#}"); }
                 if let Some(target) = &self.target { ui.label(format!("{} / フレーム{}〜{}", target.source.name, target.source.start + 1, target.source.end + 1)); }
                 ui.checkbox(&mut self.settings.apply_effects, "追加効果を含めて解析");
+                mode_select(ui, &mut self.settings);
                 ui.horizontal(|ui| { ui.label("配置レイヤー"); ui.add(egui::DragValue::new(&mut self.settings.output_layer).range(1..=10000)); });
                 ui.checkbox(&mut self.auto_place, "解析完了時にマップを配置");
                 if ui.button("解析して保存").clicked()
@@ -497,7 +501,8 @@ impl DepthApp {
             ui.collapsing("実行環境と保存先", |ui| {
                 ui.add_enabled_ui(!busy, |ui| {
                     path_edit(ui, "推論ワーカー（depth_map_worker.exe）", &mut self.settings.worker);
-                    path_edit(ui, "ONNXモデル", &mut self.settings.model);
+                    path_edit(ui, "ONNXモデル（標準モード）", &mut self.settings.model);
+                    path_edit(ui, "動画用モードのモデル（vda_s_weights.bin）", &mut self.settings.video_model);
                     path_edit(ui, "保存先フォルダー", &mut self.settings.cache_root);
                     ui.label("解析に使う装置");
                     ui.horizontal(|ui| {
@@ -528,6 +533,22 @@ fn read_shared(path: &Path) -> std::io::Result<String> {
     let mut text = String::new();
     options.open(path)?.read_to_string(&mut text)?;
     Ok(text)
+}
+/// 解析モードと、動画用モードの解像度の選択。次の解析から使い、設定に保存される。
+fn mode_select(ui: &mut egui::Ui, settings: &mut Settings) {
+    ui.label("解析モード");
+    ui.radio_value(&mut settings.mode, Mode::Standard, "標準（写真・動画）");
+    ui.radio_value(&mut settings.mode, Mode::Video, "動画用（ちらつき軽減）");
+    if settings.mode == Mode::Video {
+        ui.indent("video_resolution", |ui| {
+            ui.label("解像度");
+            let value = &mut settings.video_resolution;
+            ui.radio_value(value, VideoResolution::Auto, "自動");
+            ui.radio_value(value, VideoResolution::Standard, "標準（294×518）");
+            ui.radio_value(value, VideoResolution::High, "高精細（518×924）");
+            ui.small("自動は、GPUの空きVRAMが6GB以上なら高精細、それ以外は標準です。");
+        });
+    }
 }
 fn path_edit(ui: &mut egui::Ui, label: &str, path: &mut PathBuf) {
     ui.label(label);

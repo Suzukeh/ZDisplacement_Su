@@ -26,11 +26,11 @@ Cargo のクレート名、`depth_map_su.aux2`、設定フォルダー `%LOCALAP
 
 ジョブフォルダー（`<保存先>/map-<時刻>-<連番>/`）:
 
-- `job.json` … `version`=1, `job_id`, `input_dir`, `output_dir`, `frame_count`, `fps_num`, `fps_den`, `source_start_frame`, `source_snapshot`, `source_hash`, `model_path`（パスは絶対パス）。任意項目 `device`（`cpu` / `gpu`、無ければ `cpu`）
+- `job.json` … `version`=1, `job_id`, `input_dir`, `output_dir`, `frame_count`, `fps_num`, `fps_den`, `source_start_frame`, `source_snapshot`, `source_hash`, `model_path`（パスは絶対パス）。任意項目 `device`（`cpu` / `gpu`、無ければ `cpu`）、`mode`・`video_resolution`（後述の動画用モード。無ければ標準）
 - `input/frame_000000.png` … プラグインが取得したRGBAフレーム
 - `progress.json` … `status`（running / completed / cancelled / error）, `stage`, `completed_frames`, `total_frames`, `message`。置き換えで更新
 - `result.json` … 完了時のみ。`WorkerResult` の項目に加え `normalization_min` / `normalization_max`。
-  `device_used`（実際に使った装置）と、GPUからCPUへ切り替えた場合だけの `fallback_reason`。どちらも無い結果はCPUとして読む
+  `device_used`（実際に使った装置）と、GPUからCPUへ切り替えた場合だけの `fallback_reason`。どちらも無い結果はCPUとして読む。`mode` などモードの項目は後述（無い結果は標準）
 - `cancel.flag` … あればワーカーが中止（終了コード2）
 - `depth/depth_000000.png` … 出力（RGB8グレースケール、白=手前）
 
@@ -91,6 +91,102 @@ OSの版に頼るとGPUが使えないPCがあるため、再頒布版 1.15.4 �
 
 推論だけの時間は、CPUが約0.41〜0.45秒、GPUは2回目以降が約0.065秒（初回は約0.5秒、ドライバーのキャッシュが無い最初の実行は約3秒）。
 生の深度値の最大絶対差は約7e-6（値域は約2.2〜4.9）。
+
+## 動画用モード（Video Depth Anything Small）
+
+任意の解析モード。既定の標準モード（Depth Anything V2 Small）の処理と出力は変えていない
+（v1.0.0 のワーカーと、640×360の8フレームでPNGと正規化範囲がCPU・GPUともバイト一致）。
+
+### 構成
+
+| 部品 | 内容 |
+|---|---|
+| `tools/export_vda_onnx.py` | 公式 commit `4f5ae23` と Small 重みの SHA-256 を固定して ONNX を書き出す（開発時のみ Python）。出力の SHA-256 は `tools/vda_models.json` に固定し、`build_release.py --vda-dir` が照合する |
+| `models/vda/` | 4形状（294×518 / 518×294 / 518×924 / 924×518、高さ×幅）× 3分割の ONNX と共有外部データ `vda_s_weights.bin`。13ファイル 125.6MB |
+| `worker/src/vda.rs` | 窓分割、前処理、整列、重なり補間、パーセンタイル正規化、形状と解像度の決定、ジョブ実行 |
+| `worker/src/vram.rs` | 解像度「自動」用の空き専用VRAMの取得 |
+
+3分割は、`enc3`（フレーム毎、出力 `r1` `r2` `l3` `l4`）→ `temporal`（`l3`・`l4` の32枚 → `p3`）→
+`decoder`（フレーム毎）。隣の窓と共有する10枚のエンコーダ出力は使い回す。
+
+### 処理の決定事項
+
+- 窓は32枚、22枚ずつ進める。2つ目以降の窓の先頭10枚は前の窓の `[0,12,24..31]`。先頭2枚を最初の窓の0番目と直前の窓の12番目に最小二乗で合わせて scale / shift を求め、重なり8枚を線形補間する（公式 `infer_video_depth` と同じ）。短いクリップは末尾フレームで埋める。
+- 前処理は公式と同じく OpenCV の `INTER_CUBIC` 相当（a=-0.75、縮小でもカーネルを広げない）で、形状へ引き伸ばす。16:9 以外も同じ（横長・縦長の形状を向きで選ぶ。正方形は横長）。
+- **整列はモデル解像度で行い、最後に元の大きさへ拡大する**（公式は拡大してから整列）。作業ファイルが小さく、長さに依らずメモリがほぼ一定になる。
+- 正規化はクリップ全体の0.5%・99.5%点。65,536区間の度数分布で求める。
+- カット検出での整列リセットは、誤検出の害が大きいので入れない。ドリフト補正も不要（試作の評価）。
+- GPUで失敗した場合は**最初のフレームから**CPUでやり直す。解像度が自動ならCPU向け（標準）に決め直すので、1本のマップに解像度が混ざらない。入力の不備（欠け・サイズ違い）はCPUで再試行しない。
+- 中止はエンコーダ・デコーダの1枚ごとに確認する（時間処理の1回の実行中は中断しない）。
+- `job.json` の任意項目 `mode`（`standard` / `video`）・`video_resolution`（`auto` / `standard` / `high`）。無ければ標準。動画用モードの `model_path` は `vda_s_weights.bin` で、グラフは同じフォルダーから読む。
+  `result.json` には `mode`、動画用では `resolution`（自動を解決した値）・`model_input`（`[高さ,幅]`）、空きVRAMを調べた場合の `vram_free_mb` を記録する。`model_sha256` は重みファイルの値。
+- `settings.json` の任意項目 `mode`・`video_resolution`・`video_model`。無い旧設定はそのまま読める。
+
+### 空きVRAMの取得
+
+DXGI の `QueryVideoMemoryInfo` は自プロセスの割り当て枠で、他のアプリの使用量を反映しないため使わない。
+DirectML と同じアダプター（高性能側、または `DEPTH_MAP_DML_DEVICE_ID`）の `DedicatedVideoMemory` から、
+性能カウンター `\GPU Adapter Memory(luid_…_phys_0)\Dedicated Usage`（システム全体の使用量）を引く。
+RTX 2070（8GB）で 6608 MiB、同時点の `nvidia-smi` の空きは 6616 MiB。6GiB以上なら高精細。取得できなければ標準。
+
+### 検証
+
+- 単体テスト（`worker/tests/vda_tests.rs`、16件）: 窓分割、最小二乗、整列、重なり補間、OpenCV・torch の補間との一致、パーセンタイル、形状と解像度の決定、偽モデルでのジョブ全体（完了・CPU切り替え・中止・入力エラー）。期待値は公式の `utils/util.py` と OpenCV 5.1 で作った。
+- 試作（Python、公式の整列と一致確認済み）との比較（`real_video_model_matches_the_prototype`、640×360の64フレーム）:
+
+| 解像度 | 装置 | 最大差 | 平均差 | 出力レンジ |
+|---|---|---|---|---|
+| 294×518 | CPU | 0.003985 | 0.0000165 | 5.05 |
+| 294×518 | GPU | 0.003983 | 0.0000161 | 5.05 |
+| 518×924 | CPU / GPU | 0.044841 | 0.000095 | 6.38 |
+
+  518×924 の差は整列の解像度の違いだけで生じる（Python 同士で整列の解像度だけを変えた比較が最大 0.044841 で一致）。
+- 縦長の2形状は、公式 PyTorch の1窓との最大差が 518×294 で 0.00063（レンジ6.69）、924×518 で 0.0012（レンジ7.68）。
+- ワーカーexeの直接実行（RTX 2070）: 標準・高精細、縦長・4:3・1:1・1フレーム、存在しないGPU番号でのCPU切り替え、中止（終了コード2）を確認。
+
+64フレーム（640×360、読み込みと画像の読み書きを含む）の実測:
+
+| 解像度 / 装置 | 所要 | メモリ |
+|---|---|---|
+| 標準 / GPU | 5.5秒 | 専用VRAM +1.45GB |
+| 高精細 / GPU | 12.7秒 | 専用VRAM +4.95GB |
+| 標準 / CPU | 17.4秒 | ピークRAM 1.84GB |
+| 高精細 / CPU | 72.1秒 | ピークRAM 6.19GB |
+
+### 実機確認（`tools/verify_live.py`）
+
+```
+py -3 tools/verify_live.py --aviutl2 <検証用AviUtl2> --image <静止画> --video <動画> --out <出力先> [--lwinput <lwinput.aui2>]
+```
+
+導入先を上書きし、組み合わせごとに本体を起動・終了して `summary.json` / `summary.md` を書く。
+指定フォルダーの実行ファイルから起動したプロセスだけを操作する。`--only video-gpu-high` で高精細も確認できる。
+
+2026-11-29、AviUtl2 **2.1.20**（配布ページの最新版と一致）の検証用本体で実行し、12件すべてOK
+（`result.json` の mode・解像度・装置が指定どおり、配置を確認、本体ログの ERROR 0行、プロセス残り無し、本体は終了コード0）。
+素材は 640×360 の静止画（40フレーム）と動画（オブジェクト長81フレーム。素材は60フレーム）。解析秒はフレーム取得を含む。
+
+| 組み合わせ | 解決した解像度 | 静止画40枚の解析 | 動画81枚の解析 |
+|---|---|---|---|
+| 標準 / CPU | - | 25.3秒 | 46.9秒 |
+| 標準 / GPU | - | 12.6秒 | 20.7秒 |
+| 動画用 / CPU / 自動 | 標準 | 15.8秒 | 28.8秒 |
+| 動画用 / CPU / 標準 | 標準 | 15.6秒 | 28.4秒 |
+| 動画用 / GPU / 自動 | 高精細（空き約6.4GiB） | 12.8秒 | 22.8秒 |
+| 動画用 / GPU / 標準 | 標準 | 7.9秒 | 13.7秒 |
+
+別に `--only video-gpu-high --video-frames 60` で高精細の指定も確認した（60枚、17.3秒、OK）。
+
+この確認で `verify_live.py` 側の注意点が2つ分かった。本体への `WM_CLOSE` は主ウィンドウだけに送る
+（子画面や内部の窓にも送ると終了しなかった）。本体のファイルログは既定（`FileLogLevel=4`）では
+ERROR が出たときだけ作られる。
+
+### 弱点と未確認
+
+- 正規化がクリップ全体で共通のため、ショット間で値が大きく違うクリップでは1フレームの階調幅が縮む（試作の評価で news クリップは現行の約55%）。
+- ちらつき軽減の評価（実写4本で現行の約1/2〜1/3）は試作で行ったもので、製品版の出力で再評価はしていない（上の比較で出力の一致は確認）。
+- AMD・Intel のGPU、VRAMが少ないGPU、複数GPU、Windows 10 は未確認。
+- プラグイン画面のモード選択は、実際の画面を目視していない（selftest は `settings.json` でモードを指定する）。README の画面画像は選択欄を追加する前のもの。
 
 ## 検証用ビルド
 
@@ -155,6 +251,8 @@ CPUへ切り替わり、状態表示と `fallback_reason` に記録された。�
 ## 配布とカタログ
 
 - `tools/build_release.py` が配布zip（`dist/ZDisplacement_Su-v<版>.zip`）と `catalog/*.json`（XXH3_128 入り）を同時に作る。モデルはSHA-256を照合して同梱する。
+  動画用モードの ONNX は `--vda-dir` で `tools/export_vda_onnx.py` の出力先を指定する（`tools/vda_models.json` と照合）。
+  ライセンスと改変の表示は `licenses/Video-Depth-Anything-NOTICE.txt` と `THIRD_PARTY_LICENSES.md`。
 - `tools/gen_rust_licenses.py` が `licenses/rust-crates.txt` を `Cargo.lock` から作る。依存を変えたら再実行する。
 - `DirectML.dll` はビルドで `target/release/` に置かれるものを、SHA-256を照合して同梱する（NuGet `Microsoft.AI.DirectML` 1.15.4 と同一）。
   `licenses/DirectML-*.txt` は同じパッケージの `LICENSE.txt` と `ThirdPartyNotices.txt`。更新判定のハッシュにもDLLを含める。

@@ -17,3 +17,12 @@ image.workspace = true
 # ONNX Runtime は download-binaries の静的ライブラリをリンクする。directml はGPU実行用。
 # ビルド時に target/<profile>/DirectML.dll がコピーされ、配布zipではこれをexeの隣に同梱する。
 ort = { version = "=2.0.0-rc.15", features = ["directml"] }
+
+[target.'cfg(windows)'.dependencies]
+# 動画用モードの解像度「自動」で、GPUの空き専用メモリを調べる。
+windows = { version = "0.62", default-features = false, features = [
+    "std",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_System_Performance",
+] }

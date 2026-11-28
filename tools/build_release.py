@@ -1,12 +1,13 @@
 """配布zipとAviUtl2カタログ用データを作る（開発用。利用者の実行環境には不要）。
 
-  py -3 tools/build_release.py --model <depth-anything-v2-small.onnx> [--skip-build]
+  py -3 tools/build_release.py --model <depth-anything-v2-small.onnx> \n      --vda-dir <tools/export_vda_onnx.py の出力フォルダー> [--skip-build]
 
 1. `cargo build --release` で .aux2 と推論ワーカーを作る（--skip-build で省略）
 2. build/pkg/ に配布構成を組み、dist/ZDisplacement_Su-v<版>.zip を作る
 3. 導入先ファイルの XXH3_128 を計算し、catalog/ の JSON（確認用・index用・GUI貼り付け用）を書く
 
-モデルは同梱するが、リポジトリには入れない（99MB）。SHA-256 を照合してから詰める。
+モデルは同梱するが、リポジトリには入れない（標準モード99MB、動画用モード126MB）。SHA-256 を照合してから詰める
+（動画用モードの期待値は tools/vda_models.json）。
 DirectML.dll は ort クレートがビルド時に target/release へ置く再頒布版を、SHA-256 を照合して詰める。
 必要なもの: Rust、Python 3、`xxhash`（pip）。
 """
@@ -30,6 +31,10 @@ PLUGIN_DIR = "Plugin/ZDisplacement_Su"
 SCRIPT_DIR = "Script"
 PLUGINS = "{pluginsDir}/ZDisplacement_Su"
 SCRIPTS = "{scriptsDir}/ZDisplacement_Su"
+# 動画用モード（VDA Small）の ONNX と共有重み。名前と SHA-256 は書き出しスクリプトが固定する。
+VDA_FILES = json.loads((ROOT / "tools" / "vda_models.json").read_text(encoding="utf-8"))["files"]
+VDA_DIR = f"{PLUGIN_DIR}/models/vda"
+VDA_TARGETS = [f"{VDA_DIR}/{name}" for name in sorted(VDA_FILES)]
 
 # zip内のパス -> カタログでの導入先
 INSTALL = {
@@ -37,6 +42,8 @@ INSTALL = {
     f"{PLUGIN_DIR}/depth_map_worker.exe": PLUGINS,
     f"{PLUGIN_DIR}/DirectML.dll": PLUGINS,
     f"{PLUGIN_DIR}/models/{MODEL_FILE}": PLUGINS + "/models",
+    **{path: PLUGINS + "/models/vda" for path in VDA_TARGETS},
+    f"{PLUGIN_DIR}/licenses/Video-Depth-Anything-NOTICE.txt": PLUGINS + "/licenses",
     f"{PLUGIN_DIR}/README.md": PLUGINS,
     f"{PLUGIN_DIR}/LICENSE": PLUGINS,
     f"{PLUGIN_DIR}/THIRD_PARTY_LICENSES.md": PLUGINS,
@@ -55,6 +62,7 @@ HASHED = [
     f"{PLUGIN_DIR}/depth_map_worker.exe",
     f"{PLUGIN_DIR}/DirectML.dll",
     f"{PLUGIN_DIR}/models/{MODEL_FILE}",
+    *VDA_TARGETS,
     f"{SCRIPT_DIR}/Z変位_Su.anm2",
     f"{SCRIPT_DIR}/深度マップ_Su.obj2",
 ]
@@ -122,11 +130,16 @@ def entry(version: str, hashes: dict[str, str], notes: dict) -> dict:
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--model", required=True, type=Path)
+    parser.add_argument("--vda-dir", required=True, type=Path)
     parser.add_argument("--skip-build", action="store_true")
     args = parser.parse_args()
     version = "v" + tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))["workspace"]["package"]["version"]
     if sha256(args.model) != MODEL_SHA256:
         raise SystemExit(f"モデルのSHA-256が一致しません: {args.model}")
+    for name, expected in VDA_FILES.items():
+        path = args.vda_dir / name
+        if not path.is_file() or sha256(path) != expected:
+            raise SystemExit(f"動画用モードのモデルが無いか、SHA-256が一致しません: {path}")
     if not args.skip_build:
         subprocess.run(["cargo", "build", "--release", "--locked",
                         "-p", "depth-map-su", "-p", "depth-map-worker"], cwd=ROOT, check=True,
@@ -146,6 +159,7 @@ def main() -> int:
         f"{PLUGIN_DIR}/depth_map_worker.exe": release / "depth_map_worker.exe",
         f"{PLUGIN_DIR}/DirectML.dll": directml,
         f"{PLUGIN_DIR}/models/{MODEL_FILE}": args.model,
+        **{f"{VDA_DIR}/{name}": args.vda_dir / name for name in VDA_FILES},
         f"{PLUGIN_DIR}/README.md": ROOT / "README.md",
         f"{PLUGIN_DIR}/LICENSE": ROOT / "LICENSE",
         f"{PLUGIN_DIR}/THIRD_PARTY_LICENSES.md": ROOT / "THIRD_PARTY_LICENSES.md",
@@ -154,7 +168,8 @@ def main() -> int:
     }
     for name in ("Apache-2.0.txt", "onnxruntime-LICENSE.txt",
                  "onnxruntime-ThirdPartyNotices.txt", "rust-crates.txt",
-                 "DirectML-LICENSE.txt", "DirectML-ThirdPartyNotices.txt"):
+                 "DirectML-LICENSE.txt", "DirectML-ThirdPartyNotices.txt",
+                 "Video-Depth-Anything-NOTICE.txt"):
         sources[f"{PLUGIN_DIR}/licenses/{name}"] = ROOT / "licenses" / name
     assert set(sources) == set(INSTALL), "INSTALL と配布物の一覧が一致しません"
     for target, source in sources.items():

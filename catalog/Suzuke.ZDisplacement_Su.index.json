@@ -73,6 +73,76 @@
         },
         {
           "action": "copy",
+          "from": "{tmp}/Plugin/ZDisplacement_Su/models/vda/vda_s_decoder_294x518.onnx",
+          "to": "{pluginsDir}/ZDisplacement_Su/models/vda"
+        },
+        {
+          "action": "copy",
+          "from": "{tmp}/Plugin/ZDisplacement_Su/models/vda/vda_s_decoder_518x294.onnx",
+          "to": "{pluginsDir}/ZDisplacement_Su/models/vda"
+        },
+        {
+          "action": "copy",
+          "from": "{tmp}/Plugin/ZDisplacement_Su/models/vda/vda_s_decoder_518x924.onnx",
+          "to": "{pluginsDir}/ZDisplacement_Su/models/vda"
+        },
+        {
+          "action": "copy",
+          "from": "{tmp}/Plugin/ZDisplacement_Su/models/vda/vda_s_decoder_924x518.onnx",
+          "to": "{pluginsDir}/ZDisplacement_Su/models/vda"
+        },
+        {
+          "action": "copy",
+          "from": "{tmp}/Plugin/ZDisplacement_Su/models/vda/vda_s_enc3_294x518.onnx",
+          "to": "{pluginsDir}/ZDisplacement_Su/models/vda"
+        },
+        {
+          "action": "copy",
+          "from": "{tmp}/Plugin/ZDisplacement_Su/models/vda/vda_s_enc3_518x294.onnx",
+          "to": "{pluginsDir}/ZDisplacement_Su/models/vda"
+        },
+        {
+          "action": "copy",
+          "from": "{tmp}/Plugin/ZDisplacement_Su/models/vda/vda_s_enc3_518x924.onnx",
+          "to": "{pluginsDir}/ZDisplacement_Su/models/vda"
+        },
+        {
+          "action": "copy",
+          "from": "{tmp}/Plugin/ZDisplacement_Su/models/vda/vda_s_enc3_924x518.onnx",
+          "to": "{pluginsDir}/ZDisplacement_Su/models/vda"
+        },
+        {
+          "action": "copy",
+          "from": "{tmp}/Plugin/ZDisplacement_Su/models/vda/vda_s_temporal_294x518.onnx",
+          "to": "{pluginsDir}/ZDisplacement_Su/models/vda"
+        },
+        {
+          "action": "copy",
+          "from": "{tmp}/Plugin/ZDisplacement_Su/models/vda/vda_s_temporal_518x294.onnx",
+          "to": "{pluginsDir}/ZDisplacement_Su/models/vda"
+        },
+        {
+          "action": "copy",
+          "from": "{tmp}/Plugin/ZDisplacement_Su/models/vda/vda_s_temporal_518x924.onnx",
+          "to": "{pluginsDir}/ZDisplacement_Su/models/vda"
+        },
+        {
+          "action": "copy",
+          "from": "{tmp}/Plugin/ZDisplacement_Su/models/vda/vda_s_temporal_924x518.onnx",
+          "to": "{pluginsDir}/ZDisplacement_Su/models/vda"
+        },
+        {
+          "action": "copy",
+          "from": "{tmp}/Plugin/ZDisplacement_Su/models/vda/vda_s_weights.bin",
+          "to": "{pluginsDir}/ZDisplacement_Su/models/vda"
+        },
+        {
+          "action": "copy",
+          "from": "{tmp}/Plugin/ZDisplacement_Su/licenses/Video-Depth-Anything-NOTICE.txt",
+          "to": "{pluginsDir}/ZDisplacement_Su/licenses"
+        },
+        {
+          "action": "copy",
           "from": "{tmp}/Plugin/ZDisplacement_Su/README.md",
           "to": "{pluginsDir}/ZDisplacement_Su"
         },
@@ -146,6 +216,62 @@
         },
         {
           "action": "delete",
+          "path": "{pluginsDir}/ZDisplacement_Su/models/vda/vda_s_decoder_294x518.onnx"
+        },
+        {
+          "action": "delete",
+          "path": "{pluginsDir}/ZDisplacement_Su/models/vda/vda_s_decoder_518x294.onnx"
+        },
+        {
+          "action": "delete",
+          "path": "{pluginsDir}/ZDisplacement_Su/models/vda/vda_s_decoder_518x924.onnx"
+        },
+        {
+          "action": "delete",
+          "path": "{pluginsDir}/ZDisplacement_Su/models/vda/vda_s_decoder_924x518.onnx"
+        },
+        {
+          "action": "delete",
+          "path": "{pluginsDir}/ZDisplacement_Su/models/vda/vda_s_enc3_294x518.onnx"
+        },
+        {
+          "action": "delete",
+          "path": "{pluginsDir}/ZDisplacement_Su/models/vda/vda_s_enc3_518x294.onnx"
+        },
+        {
+          "action": "delete",
+          "path": "{pluginsDir}/ZDisplacement_Su/models/vda/vda_s_enc3_518x924.onnx"
+        },
+        {
+          "action": "delete",
+          "path": "{pluginsDir}/ZDisplacement_Su/models/vda/vda_s_enc3_924x518.onnx"
+        },
+        {
+          "action": "delete",
+          "path": "{pluginsDir}/ZDisplacement_Su/models/vda/vda_s_temporal_294x518.onnx"
+        },
+        {
+          "action": "delete",
+          "path": "{pluginsDir}/ZDisplacement_Su/models/vda/vda_s_temporal_518x294.onnx"
+        },
+        {
+          "action": "delete",
+          "path": "{pluginsDir}/ZDisplacement_Su/models/vda/vda_s_temporal_518x924.onnx"
+        },
+        {
+          "action": "delete",
+          "path": "{pluginsDir}/ZDisplacement_Su/models/vda/vda_s_temporal_924x518.onnx"
+        },
+        {
+          "action": "delete",
+          "path": "{pluginsDir}/ZDisplacement_Su/models/vda/vda_s_weights.bin"
+        },
+        {
+          "action": "delete",
+          "path": "{pluginsDir}/ZDisplacement_Su/licenses/Video-Depth-Anything-NOTICE.txt"
+        },
+        {
+          "action": "delete",
           "path": "{pluginsDir}/ZDisplacement_Su/README.md"
         },
         {
@@ -193,15 +319,15 @@
     "version": [
       {
         "version": "v1.0.0",
-        "release_date": "2026-11-28",
+        "release_date": "2026-11-29",
         "file": [
           {
             "path": "{pluginsDir}/ZDisplacement_Su/depth_map_su.aux2",
-            "XXH3_128": "b9fcefbf69e3bb56901898d07c5d38e1"
+            "XXH3_128": "7ec9400cad5b15feb81d93fb54ea58a3"
           },
           {
             "path": "{pluginsDir}/ZDisplacement_Su/depth_map_worker.exe",
-            "XXH3_128": "3ee2cce41da32c5cc4cfdcca50ecfcb4"
+            "XXH3_128": "48fc4119a485184a805606d374d499d9"
           },
           {
             "path": "{pluginsDir}/ZDisplacement_Su/DirectML.dll",
@@ -210,6 +336,58 @@
           {
             "path": "{pluginsDir}/ZDisplacement_Su/models/depth-anything-v2-small.onnx",
             "XXH3_128": "7f2f31286627d08cb6f49dee43138779"
+          },
+          {
+            "path": "{pluginsDir}/ZDisplacement_Su/models/vda/vda_s_decoder_294x518.onnx",
+            "XXH3_128": "fe42e1ac8b315ebf09d5d7c6c7fe9a73"
+          },
+          {
+            "path": "{pluginsDir}/ZDisplacement_Su/models/vda/vda_s_decoder_518x294.onnx",
+            "XXH3_128": "90120d669c0f991a4ca4f5a02c91f17e"
+          },
+          {
+            "path": "{pluginsDir}/ZDisplacement_Su/models/vda/vda_s_decoder_518x924.onnx",
+            "XXH3_128": "c4ea80f0baaf720e59181fef819ca725"
+          },
+          {
+            "path": "{pluginsDir}/ZDisplacement_Su/models/vda/vda_s_decoder_924x518.onnx",
+            "XXH3_128": "008fb658073a79b65f6f809cb528d6a5"
+          },
+          {
+            "path": "{pluginsDir}/ZDisplacement_Su/models/vda/vda_s_enc3_294x518.onnx",
+            "XXH3_128": "31a28748d33baa3a14f34626a652d767"
+          },
+          {
+            "path": "{pluginsDir}/ZDisplacement_Su/models/vda/vda_s_enc3_518x294.onnx",
+            "XXH3_128": "3c2bd56fbc8f3b08d7c7871b405124b6"
+          },
+          {
+            "path": "{pluginsDir}/ZDisplacement_Su/models/vda/vda_s_enc3_518x924.onnx",
+            "XXH3_128": "636b5bb806ece289dbb4cb85990d2c82"
+          },
+          {
+            "path": "{pluginsDir}/ZDisplacement_Su/models/vda/vda_s_enc3_924x518.onnx",
+            "XXH3_128": "3ffcddc6c00b45a65ba4d3d24ffc67cd"
+          },
+          {
+            "path": "{pluginsDir}/ZDisplacement_Su/models/vda/vda_s_temporal_294x518.onnx",
+            "XXH3_128": "c81a66d7e47c660a1716732927943b33"
+          },
+          {
+            "path": "{pluginsDir}/ZDisplacement_Su/models/vda/vda_s_temporal_518x294.onnx",
+            "XXH3_128": "21dfedb6125655aac5c1c66154e77803"
+          },
+          {
+            "path": "{pluginsDir}/ZDisplacement_Su/models/vda/vda_s_temporal_518x924.onnx",
+            "XXH3_128": "a3dd47b8f2cdd425648a19a9ba1b9fed"
+          },
+          {
+            "path": "{pluginsDir}/ZDisplacement_Su/models/vda/vda_s_temporal_924x518.onnx",
+            "XXH3_128": "bccd7cf88174588b441b48aaf1b930e0"
+          },
+          {
+            "path": "{pluginsDir}/ZDisplacement_Su/models/vda/vda_s_weights.bin",
+            "XXH3_128": "641f6977e9758c89ca7e7a0865d4c0a0"
           },
           {
             "path": "{scriptsDir}/ZDisplacement_Su/Z変位_Su.anm2",

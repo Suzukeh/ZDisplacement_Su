@@ -18,7 +18,7 @@ JSONと配布zipは `tools/build_release.py` が同時に作る。手で書き�
 
 ## 公開の手順（未実施）
 
-1. 配布物を作る: `py -3 tools/build_release.py --model <depth-anything-v2-small.onnx>`
+1. 配布物を作る: `py -3 tools/build_release.py --model <depth-anything-v2-small.onnx> --vda-dir <tools/export_vda_onnx.py の出力先>`
    → `dist/ZDisplacement_Su-v1.0.0.zip` と `catalog/*.json`（XXH3_128 入り）
 2. コミットを push する
 3. GitHub でリリース `v1.0.0` を作り、zip を添付する（本文は `catalog/release-notes.md`）
@@ -28,7 +28,7 @@ JSONと配布zipは `tools/build_release.py` が同時に作る。手で書き�
 
 ## 導入先
 
-- `{pluginsDir}/ZDisplacement_Su/` … aux2・ワーカー・README・ライセンス、`models/` にモデル、`licenses/` にライセンス全文
+- `{pluginsDir}/ZDisplacement_Su/` … aux2・ワーカー・README・ライセンス、`models/`（動画用モードは `models/vda/`）にモデル、`licenses/` にライセンス全文
 - `{scriptsDir}/ZDisplacement_Su/` に `Z変位_Su.anm2` と `深度マップ_Su.obj2`
 
 プラグインは、設定が無ければ同じフォルダーの `depth_map_worker.exe` と `models/` のモデルを使う。

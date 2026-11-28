@@ -1,8 +1,11 @@
 //! `depth_map_worker --job <job.json>`
 //! 終了コード: 0=完了, 2=中止, 1=異常（理由は progress.json の message と標準エラー）。
+use depth_map_core::job::{Device, Mode, VideoResolution};
 use depth_map_worker::{
     DML_DEVICE_ENV, EXIT_CANCELLED, EXIT_ERROR, EXIT_OK, FallbackModel, Job, Outcome, load_onnx,
     run,
+    vda::{OnnxVideo, VideoModel, run_video},
+    vram,
 };
 use std::path::PathBuf;
 
@@ -34,17 +37,7 @@ fn main() {
     };
     let result = job
         .progress("running", "loading_model", 0, "")
-        .and_then(|()| {
-            // 通常は未設定。数値でない指定は無視する。
-            let dml_device = std::env::var(DML_DEVICE_ENV)
-                .ok()
-                .and_then(|value| value.trim().parse().ok());
-            let model_path = job.spec.model_path.clone();
-            FallbackModel::new(job.spec.device, move |device| {
-                load_onnx(&model_path, device, dml_device)
-            })
-        })
-        .and_then(|mut model| run(&job, &mut model));
+        .and_then(|()| execute(&job));
     match result {
         Ok(Outcome::Completed) => std::process::exit(EXIT_OK),
         Ok(Outcome::Cancelled) => std::process::exit(EXIT_CANCELLED),
@@ -52,6 +45,33 @@ fn main() {
             let _ = job.progress("error", "error", 0, &format!("{error:#}"));
             eprintln!("depth worker: {error:#}");
             std::process::exit(EXIT_ERROR);
+        }
+    }
+}
+
+fn execute(job: &Job) -> anyhow::Result<Outcome> {
+    // 通常は未設定。数値でない指定は無視する。
+    let dml_device = std::env::var(DML_DEVICE_ENV)
+        .ok()
+        .and_then(|value| value.trim().parse().ok());
+    let model_path = job.spec.model_path.clone();
+    match job.spec.mode {
+        Mode::Standard => {
+            let mut model = FallbackModel::new(job.spec.device, move |device| {
+                load_onnx(&model_path, device, dml_device)
+            })?;
+            run(job, &mut model)
+        }
+        Mode::Video => {
+            // 空きVRAMは「自動」かつGPUのときだけ使う。モデルを読み込む前に調べる。
+            let free_vram = (job.spec.device == Device::Gpu
+                && job.spec.video_resolution == VideoResolution::Auto)
+                .then(|| vram::free_dedicated_memory(dml_device))
+                .flatten();
+            run_video(job, free_vram, move |device, shape| {
+                let model = OnnxVideo::load(&model_path, shape, device, dml_device)?;
+                Ok(Box::new(model) as Box<dyn VideoModel>)
+            })
         }
     }
 }

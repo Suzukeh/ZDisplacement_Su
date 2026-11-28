@@ -3,9 +3,13 @@
 //!
 //! 推論エンジン（ONNX Runtime）を `DepthModel` に閉じ込め、それ以外（入力検証・正規化・
 //! ファイル書き出し・中止）はモデル無しでテストできるようにしている。
+pub mod vda;
+#[cfg(windows)]
+pub mod vram;
+
 use anyhow::{Context, Result, bail, ensure};
 pub use depth_map_core::job::Device;
-use depth_map_core::job::JobSpec;
+use depth_map_core::job::{JobSpec, Mode};
 use image::{ImageBuffer, Luma, RgbImage, imageops::FilterType};
 use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
@@ -290,6 +294,34 @@ impl Job {
         self.spec.input_dir.join(format!("frame_{index:06}.png"))
     }
 
+    /// 全フレームがあることを確かめ、作業用と出力用のフォルダーを作る。
+    fn prepare(&self) -> Result<()> {
+        for index in 0..self.spec.frame_count {
+            ensure!(
+                self.frame_path(index).is_file(),
+                "missing input frame: frame_{index:06}.png"
+            );
+        }
+        std::fs::create_dir_all(self.directory.join("raw"))?;
+        std::fs::create_dir_all(&self.spec.output_dir)?;
+        Ok(())
+    }
+
+    fn read_frame(&self, index: usize) -> Result<RgbImage> {
+        Ok(image::open(self.frame_path(index))
+            .with_context(|| format!("frame_{index:06}.png を読めません"))?
+            .to_rgb8())
+    }
+
+    /// 8bitの深度（RGB同値）を保存し、そのフレームの作業ファイルを消す。
+    fn save_depth(&self, index: usize, width: u32, height: u32, rgb: Vec<u8>) -> Result<()> {
+        RgbImage::from_raw(width, height, rgb)
+            .context("深度画像を作れません")?
+            .save(self.spec.output_dir.join(format!("depth_{index:06}.png")))?;
+        let _ = std::fs::remove_file(self.raw_path(index));
+        Ok(())
+    }
+
     fn raw_path(&self, index: usize) -> PathBuf {
         self.directory
             .join("raw")
@@ -324,14 +356,7 @@ pub enum Outcome {
 /// 全フレームの最小・最大が分かってから8bit PNGへ変換する。
 pub fn run(job: &Job, model: &mut dyn DepthModel) -> Result<Outcome> {
     let total = job.spec.frame_count;
-    for index in 0..total {
-        ensure!(
-            job.frame_path(index).is_file(),
-            "missing input frame: frame_{index:06}.png"
-        );
-    }
-    std::fs::create_dir_all(job.directory.join("raw"))?;
-    std::fs::create_dir_all(&job.spec.output_dir)?;
+    job.prepare()?;
     let mut size = None;
     let (mut low, mut high) = (f32::INFINITY, f32::NEG_INFINITY);
     for index in 0..total {
@@ -339,9 +364,7 @@ pub fn run(job: &Job, model: &mut dyn DepthModel) -> Result<Outcome> {
             job.progress("cancelled", "cancelled", index, "cancel.flag detected")?;
             return Ok(Outcome::Cancelled);
         }
-        let image = image::open(job.frame_path(index))
-            .with_context(|| format!("frame_{index:06}.png を読めません"))?
-            .to_rgb8();
+        let image = job.read_frame(index)?;
         let dimensions = image.dimensions();
         match size {
             None => size = Some(dimensions),
@@ -378,22 +401,54 @@ pub fn run(job: &Job, model: &mut dyn DepthModel) -> Result<Outcome> {
                 [v, v, v]
             })
             .collect();
-        RgbImage::from_raw(width, height, gray)
-            .context("深度画像を作れません")?
-            .save(job.spec.output_dir.join(format!("depth_{index:06}.png")))?;
-        let _ = std::fs::remove_file(job.raw_path(index));
+        job.save_depth(index, width, height, gray)?;
     }
+    write_result(
+        job,
+        &RunRecord {
+            width,
+            height,
+            low,
+            high,
+            device: model.device_used(),
+            reason: model.fallback_reason(),
+            extra: serde_json::json!({"mode": Mode::Standard}),
+        },
+    )?;
+    Ok(Outcome::Completed)
+}
+
+/// result.json に書く値。
+struct RunRecord<'a> {
+    width: u32,
+    height: u32,
+    low: f32,
+    high: f32,
+    device: Device,
+    reason: Option<&'a str>,
+    /// モードや解像度などの追加項目。
+    extra: serde_json::Value,
+}
+
+/// 全PNGを書いた後の後始末と、result.json・progress.json の完了記録。
+fn write_result(job: &Job, record: &RunRecord) -> Result<()> {
+    let total = job.spec.frame_count;
     let _ = std::fs::remove_dir(job.directory.join("raw"));
     let mut result = serde_json::json!({
         "version": 1, "status": "completed",
         "output_dir": job.spec.output_dir, "frame_count": total,
         "fps_num": job.spec.fps_num, "fps_den": job.spec.fps_den,
-        "width": width, "height": height, "source_hash": job.spec.source_hash,
+        "width": record.width, "height": record.height, "source_hash": job.spec.source_hash,
         "model_sha256": file_sha256(&job.spec.model_path)?,
-        "normalization_min": low, "normalization_max": high,
-        "device_used": model.device_used(),
+        "normalization_min": record.low, "normalization_max": record.high,
+        "device_used": record.device,
     });
-    if let Some(reason) = model.fallback_reason() {
+    if let Some(extra) = record.extra.as_object() {
+        for (key, value) in extra {
+            result[key.as_str()] = value.clone();
+        }
+    }
+    if let Some(reason) = record.reason {
         result["fallback_reason"] = reason.into();
     }
     write_atomic(
@@ -401,9 +456,8 @@ pub fn run(job: &Job, model: &mut dyn DepthModel) -> Result<Outcome> {
         serde_json::to_vec(&result)?.as_slice(),
         Duration::from_secs(5),
     )?;
-    let notice = model.fallback_reason().map_or("", |_| FALLBACK_NOTICE);
-    job.progress("completed", "completed", total, notice)?;
-    Ok(Outcome::Completed)
+    let notice = record.reason.map_or("", |_| FALLBACK_NOTICE);
+    job.progress("completed", "completed", total, notice)
 }
 
 pub fn file_sha256(path: &Path) -> Result<String> {
@@ -475,6 +529,35 @@ fn directml(device_id: Option<i32>) -> ort::ep::ExecutionProviderDispatch {
     provider.build().error_on_failure()
 }
 
+/// CPU（`gpu` が None）または指定の実行プロバイダーでセッションを作る。
+fn open_session(
+    path: &Path,
+    gpu: Option<ort::ep::ExecutionProviderDispatch>,
+) -> Result<ort::session::Session> {
+    ensure!(path.is_file(), "model not found: {}", path.display());
+    let threads = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4);
+    let environment = environment()?;
+    let mut builder = ort::session::Session::builder(environment)
+        .map_err(|e| anyhow::anyhow!("ONNX Runtime を初期化できません: {e}"))?
+        .with_intra_threads(threads)
+        .map_err(|e| anyhow::anyhow!("スレッド数を設定できません: {e}"))?;
+    if let Some(provider) = gpu {
+        // DirectML はメモリパターンと並列実行に対応していない。
+        builder = builder
+            .with_memory_pattern(false)
+            .map_err(|e| anyhow::anyhow!("DirectML を設定できません: {e}"))?
+            .with_parallel_execution(false)
+            .map_err(|e| anyhow::anyhow!("DirectML を設定できません: {e}"))?
+            .with_execution_providers([provider])
+            .map_err(|e| anyhow::anyhow!("DirectML を初期化できません: {e}"))?;
+    }
+    builder
+        .commit_from_file(path)
+        .map_err(|e| anyhow::anyhow!("モデルを読み込めません: {e}"))
+}
+
 impl OnnxDepth {
     /// CPUで推論するモデル。
     pub fn load(path: &Path) -> Result<Self> {
@@ -487,33 +570,12 @@ impl OnnxDepth {
     }
 
     fn build(path: &Path, gpu: Option<ort::ep::ExecutionProviderDispatch>) -> Result<Self> {
-        ensure!(path.is_file(), "model not found: {}", path.display());
-        let threads = std::thread::available_parallelism()
-            .map(|n| n.get())
-            .unwrap_or(4);
-        let environment = environment()?;
-        let mut builder = ort::session::Session::builder(environment)
-            .map_err(|e| anyhow::anyhow!("ONNX Runtime を初期化できません: {e}"))?
-            .with_intra_threads(threads)
-            .map_err(|e| anyhow::anyhow!("スレッド数を設定できません: {e}"))?;
         let device = if gpu.is_some() {
             Device::Gpu
         } else {
             Device::Cpu
         };
-        if let Some(provider) = gpu {
-            // DirectML はメモリパターンと並列実行に対応していない。
-            builder = builder
-                .with_memory_pattern(false)
-                .map_err(|e| anyhow::anyhow!("DirectML を設定できません: {e}"))?
-                .with_parallel_execution(false)
-                .map_err(|e| anyhow::anyhow!("DirectML を設定できません: {e}"))?
-                .with_execution_providers([provider])
-                .map_err(|e| anyhow::anyhow!("DirectML を初期化できません: {e}"))?;
-        }
-        let session = builder
-            .commit_from_file(path)
-            .map_err(|e| anyhow::anyhow!("モデルを読み込めません: {e}"))?;
+        let session = open_session(path, gpu)?;
         // 入力サイズが固定のモデルはその値を、可変（-1）のモデルは既定の518を使う。
         let (mut width, mut height) = (DEFAULT_SIDE, DEFAULT_SIDE);
         if let Some(shape) = session.inputs()[0].dtype().tensor_shape() {

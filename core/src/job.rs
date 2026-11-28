@@ -15,6 +15,29 @@ pub enum Device {
     Gpu,
 }
 
+/// 解析モード。指定が無い設定・ジョブ・結果は標準（v1.0.x の挙動）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
+    /// Depth Anything V2 Small（1枚ずつ推論）。
+    #[default]
+    Standard,
+    /// Video Depth Anything Small（32枚の窓でまとめて推論し、ちらつきを軽減する）。
+    Video,
+}
+
+/// 動画用モードの解像度。結果には自動を解決した値（standard / high）を記録する。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum VideoResolution {
+    #[default]
+    Auto,
+    /// 294×518（縦長は518×294）。
+    Standard,
+    /// 518×924（縦長は924×518）。
+    High,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JobSpec {
     pub version: u32,
@@ -31,6 +54,12 @@ pub struct JobSpec {
     /// 任意項目。無ければ CPU（契約v1の後方互換）。
     #[serde(default)]
     pub device: Device,
+    /// 任意項目。無ければ標準モード。
+    #[serde(default)]
+    pub mode: Mode,
+    /// 任意項目。動画用モードでだけ使う。
+    #[serde(default)]
+    pub video_resolution: VideoResolution,
 }
 
 impl JobSpec {
@@ -64,6 +93,8 @@ impl JobSpec {
             source_hash,
             model_path,
             device: Device::default(),
+            mode: Mode::default(),
+            video_resolution: VideoResolution::default(),
         })
     }
 }
@@ -86,6 +117,12 @@ pub struct WorkerResult {
     /// GPUを指定したのに CPU へ切り替えた場合の理由。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fallback_reason: Option<String>,
+    /// 使った解析モード。
+    #[serde(default)]
+    pub mode: Mode,
+    /// 動画用モードで実際に使った解像度。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolution: Option<VideoResolution>,
 }
 
 impl WorkerResult {
@@ -95,6 +132,16 @@ impl WorkerResult {
             (Device::Gpu, _) => "GPU（DirectML）で解析",
             (Device::Cpu, None) => "CPUで解析",
             (Device::Cpu, Some(_)) => "GPUを使えなかったためCPUで解析（理由は result.json）",
+        }
+    }
+
+    /// 状態表示用の、モード（動画用のみ）と使った装置の説明。
+    pub fn summary_note(&self) -> String {
+        let device = self.device_note();
+        match (self.mode, self.resolution) {
+            (Mode::Standard, _) => device.to_string(),
+            (Mode::Video, Some(VideoResolution::High)) => format!("動画用・高精細、{device}"),
+            (Mode::Video, _) => format!("動画用・標準解像度、{device}"),
         }
     }
 
@@ -153,6 +200,9 @@ pub struct SavedMap {
 
 /// 既定のモデルファイル名（Depth Anything V2 Small の ONNX 版）。
 pub const DEFAULT_MODEL_FILE: &str = "depth-anything-v2-small.onnx";
+/// 動画用モードの重みファイル（プラグインの `models/` からの相対パス）。
+/// 同じフォルダーに形状ごとの ONNX グラフ（3分割）を置く。
+pub const VIDEO_MODEL_FILE: &str = "vda/vda_s_weights.bin";
 /// 推論ワーカーの実行ファイル名。プラグインと同じフォルダーに置く。
 pub const WORKER_FILE: &str = "depth_map_worker.exe";
 
@@ -174,6 +224,10 @@ pub struct Settings {
     pub apply_effects: bool,
     pub output_layer: usize,
     pub device: Device,
+    pub mode: Mode,
+    pub video_resolution: VideoResolution,
+    /// 動画用モードの重みファイル。空か存在しないときは同梱のものを使う。
+    pub video_model: PathBuf,
 }
 
 impl Default for Settings {
@@ -185,6 +239,9 @@ impl Default for Settings {
             apply_effects: true,
             output_layer: 2,
             device: Device::Cpu,
+            mode: Mode::Standard,
+            video_resolution: VideoResolution::Auto,
+            video_model: data_root().join("models").join(VIDEO_MODEL_FILE),
         }
     }
 }
@@ -197,9 +254,13 @@ impl Settings {
             self.worker.display()
         );
         ensure!(
-            self.model.is_file(),
-            "ONNXモデルが見つかりません。READMEの手順で配置してください: {}",
-            self.model.display()
+            self.selected_model().is_file(),
+            "{}が見つかりません。READMEの手順で配置してください: {}",
+            match self.mode {
+                Mode::Standard => "ONNXモデル",
+                Mode::Video => "動画用モードのモデル",
+            },
+            self.selected_model().display()
         );
         ensure!(
             self.cache_root.is_absolute(),
@@ -210,6 +271,14 @@ impl Settings {
             "配置レイヤーは1以上で指定してください"
         );
         Ok(())
+    }
+
+    /// 選択中のモードで job.json の model_path に入れるファイル。
+    pub fn selected_model(&self) -> &Path {
+        match self.mode {
+            Mode::Standard => &self.model,
+            Mode::Video => &self.video_model,
+        }
     }
 }
 

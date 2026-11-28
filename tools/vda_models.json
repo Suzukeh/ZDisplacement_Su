@@ -1,0 +1,19 @@
+{
+  "source_commit": "4f5ae23172ba60fd7bc11ef671cca678842c7072",
+  "weights_sha256": "13379300b739e659f076a59d52e9801bd8d38c541a7e71f73bbca4dcfb013609",
+  "files": {
+    "vda_s_decoder_294x518.onnx": "af0c51ca4e7b7c36ff59e48faeef8b6700fd0ac18cf5cee0854da5108ef228d7",
+    "vda_s_decoder_518x294.onnx": "303384b71d6f906eff6fb19e40ce040105f0e2b5880b73374f360dae20e6d982",
+    "vda_s_decoder_518x924.onnx": "0c44197b1ecf487e31838b688a65c5c4adff93778087c2269bd48a9ca3d8ff6d",
+    "vda_s_decoder_924x518.onnx": "1edf2149e4c15dfac34e57420de07fb305c4addfa3f9a9a77e69963ff744e505",
+    "vda_s_enc3_294x518.onnx": "240691eb67533826014d6a118aa3f2dd07bb0a089ac80d93c311840c09feab6d",
+    "vda_s_enc3_518x294.onnx": "1f886bc177f6277b10f801a190252dc2af9fc0b9c726be3195ad1f77f03162d8",
+    "vda_s_enc3_518x924.onnx": "62cd01f708ec175a4c7fc5105e456923ee56afc33ffb5029a5330d39e3ca734e",
+    "vda_s_enc3_924x518.onnx": "1355fcf8526e10329d8e6551b1ae232213c61f51c24915d92a7230630643a833",
+    "vda_s_temporal_294x518.onnx": "70d4c412267bf48e116a700fe4e0a3da8c82adecae35eabf16e05f15106dc830",
+    "vda_s_temporal_518x294.onnx": "e01a9d89a11729c1a4c6b4920b7ba68b54e9957469e0920610c5afd7ca39c8dc",
+    "vda_s_temporal_518x924.onnx": "9f17c628f1b2fddeb54dd9aa4e16f5531f5e8f287fc078f1a5c60b2f6199be2f",
+    "vda_s_temporal_924x518.onnx": "f0390ad09cf8542cab6dc53f48dd2b250a959dd8e89f4a3f2608ef31aeaa0d14",
+    "vda_s_weights.bin": "d0b8d631e0afc5cc98565ad54a6f9d846513c987dd47d8e6c41e9af23f2966ec"
+  }
+}

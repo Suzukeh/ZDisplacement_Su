@@ -38,6 +38,8 @@ fn result() -> WorkerResult {
         model_sha256: "a".repeat(64),
         device_used: Device::Cpu,
         fallback_reason: None,
+        mode: Mode::Standard,
+        resolution: None,
     }
 }
 #[test]
@@ -173,4 +175,74 @@ fn result_reports_the_device_used_and_the_fallback() {
     old.device_used = Device::Cpu;
     old.fallback_reason = Some("DirectML error".into());
     assert!(old.device_note().contains("GPUを使えなかったためCPUで解析"));
+}
+
+#[test]
+fn files_without_mode_fields_still_load() {
+    // v1.0.x が書いた settings.json / job.json / result.json は標準モードとして読める。
+    let settings: Settings = serde_json::from_str(
+        r#"{"worker":"C:/w.exe","model":"C:/m.onnx","cache_root":"C:/maps","apply_effects":false,"output_layer":3,"device":"gpu"}"#,
+    )
+    .unwrap();
+    assert_eq!(settings.mode, Mode::Standard);
+    assert_eq!(settings.video_resolution, VideoResolution::Auto);
+    assert_eq!(settings.model, PathBuf::from("C:/m.onnx"));
+    assert_eq!((settings.output_layer, settings.device), (3, Device::Gpu));
+
+    let mut value = serde_json::to_value(job()).unwrap();
+    let object = value.as_object_mut().unwrap();
+    object.remove("mode");
+    object.remove("video_resolution");
+    let old: JobSpec = serde_json::from_value(value).unwrap();
+    assert_eq!(old.mode, Mode::Standard);
+    assert_eq!(old.video_resolution, VideoResolution::Auto);
+
+    let mut value = serde_json::to_value(result()).unwrap();
+    let object = value.as_object_mut().unwrap();
+    object.remove("mode");
+    object.remove("resolution");
+    let old: WorkerResult = serde_json::from_value(value).unwrap();
+    assert_eq!((old.mode, old.resolution), (Mode::Standard, None));
+    old.validate(&job(), false).unwrap();
+}
+
+#[test]
+fn video_mode_is_written_in_lowercase() {
+    let mut spec = job();
+    spec.mode = Mode::Video;
+    spec.video_resolution = VideoResolution::High;
+    let value = serde_json::to_value(&spec).unwrap();
+    assert_eq!(value["mode"], "video");
+    assert_eq!(value["video_resolution"], "high");
+}
+
+#[test]
+fn settings_validate_only_the_model_of_the_selected_mode() {
+    let existing = std::env::current_exe().unwrap();
+    let mut settings = Settings {
+        worker: existing.clone(),
+        model: PathBuf::from("C:/missing/standard.onnx"),
+        video_model: existing.clone(),
+        cache_root: std::env::temp_dir(),
+        ..Settings::default()
+    };
+    assert!(settings.validate().is_err());
+    settings.mode = Mode::Video;
+    settings.validate().unwrap();
+    assert_eq!(settings.selected_model(), existing.as_path());
+    settings.video_model = PathBuf::from("C:/missing/vda_s_weights.bin");
+    assert!(settings.validate().is_err());
+}
+
+#[test]
+fn summary_note_names_the_video_mode_and_resolution() {
+    let mut value = result();
+    assert_eq!(value.summary_note(), "CPUで解析");
+    value.mode = Mode::Video;
+    value.resolution = Some(VideoResolution::High);
+    value.device_used = Device::Gpu;
+    assert_eq!(
+        value.summary_note(),
+        "動画用・高精細、GPU（DirectML）で解析"
+    );
 }

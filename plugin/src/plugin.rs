@@ -109,6 +109,10 @@ impl GenericPlugin for DepthMapPlugin {
             if !settings.model.is_file() && bundled.is_file() {
                 settings.model = bundled;
             }
+            let video = folder.join("models").join(crate::job::VIDEO_MODEL_FILE);
+            if !settings.video_model.is_file() && video.is_file() {
+                settings.video_model = video;
+            }
         }
         let app = Arc::new(Mutex::new(crate::gui::DepthApp::new(
             directory.clone(),

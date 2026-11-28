@@ -1,0 +1,32 @@
+Video Depth Anything (Small)
+Files: models/vda/vda_s_weights.bin, models/vda/vda_s_*.onnx
+
+Copyright (2025) Bytedance Ltd. and/or its affiliates
+
+Licensed under the Apache License, Version 2.0 (the "License"); the full text is
+in Apache-2.0.txt in this folder. Distributed on an "AS IS" BASIS, WITHOUT
+WARRANTIES OR CONDITIONS OF ANY KIND.
+
+Source:  https://github.com/DepthAnything/Video-Depth-Anything
+         commit 4f5ae23172ba60fd7bc11ef671cca678842c7072 (code, Apache-2.0)
+Weights: video_depth_anything_vits.pth (Small, Apache-2.0)
+         SHA-256 13379300b739e659f076a59d52e9801bd8d38c541a7e71f73bbca4dcfb013609
+         The Base / Large weights are CC BY-NC 4.0 and are not used.
+
+The upstream code includes work with the following notices (Apache-2.0):
+  Copyright (c) Meta Platforms, Inc. and affiliates.   (DINOv2 backbone)
+  Copyright 2022 The HuggingFace Team. All rights reserved.   (attention module)
+
+MODIFICATIONS
+The files in models/vda/ are not the original release. They were changed as follows
+(tools/export_vda_onnx.py in this project's repository reproduces them):
+  1. The weights and the network were converted from PyTorch to ONNX (opset 17,
+     float32, fixed input shapes 294x518, 518x294, 518x924 and 924x518).
+  2. The network was split into three graphs: a per-frame encoder, a temporal part
+     operating on a window of 32 frames, and a per-frame decoder. The tensor data of
+     all graphs is stored in one shared external data file (vda_s_weights.bin).
+  3. The ViT position embedding is stored as a constant for each input shape instead
+     of being interpolated at run time.
+  4. In the temporal attention, baddbmm on an empty tensor was replaced with an
+     equivalent matmul.
+Changes 3 and 4 do not change the computation.

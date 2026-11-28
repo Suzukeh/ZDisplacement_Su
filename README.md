@@ -9,7 +9,7 @@ AviUtl2 で、画像や動画の明るさ・奥行きを高さとして使い、
 深度マップ_Su で作ったマップを Z変位_Su の「高さマップ」に指定すると、写真や動画から奥行きのある立体的な映像を作れます。
 Z変位_Su だけでも、元画像の明るさを高さにして使えます。
 
-深度推定モデル（Depth Anything V2 Small）も同梱しています。本ソフトは画像や解析結果を送信しません（ONNX Runtime のテレメトリも無効にしています）。ただし、同梱の Microsoft DirectML は、Microsoft の規約に基づいて診断情報を送る場合があります。
+深度推定モデル（Depth Anything V2 Small と、動画のちらつきを軽減する Video Depth Anything Small）も同梱しています。本ソフトは画像や解析結果を送信しません（ONNX Runtime のテレメトリも無効にしています）。ただし、同梱の Microsoft DirectML は、Microsoft の規約に基づいて診断情報を送る場合があります。
 
 ![デモ](https://raw.githubusercontent.com/Suzukeh/ZDisplacement_Su/main/catalog/images/Suzuke.ZDisplacement_Su_preview.webp)
 
@@ -35,7 +35,8 @@ AviUtl2 を起動し、「スクリプト・プラグインの追加」ダイア
 Z変位_Su だけを使う場合は `Z変位_Su.anm2` だけを `data/Script` 以下へ置けば動作します。
 
 深度マップ_Su の設定は `%LOCALAPPDATA%\DepthMap_Su\settings.json` に保存されます（旧 `深度マップ_Su` 単体版の設定をそのまま引き継ぎます）。
-推論ワーカーとモデルは、未設定ならプラグインと同じフォルダーの `depth_map_worker.exe` と `models/depth-anything-v2-small.onnx` を使います。
+推論ワーカーとモデルは、未設定ならプラグインと同じフォルダーの `depth_map_worker.exe`、`models/depth-anything-v2-small.onnx`、
+動画用モードの `models/vda/vda_s_weights.bin`（同じフォルダーの `.onnx` と一組）を使います。
 `DirectML.dll` は `depth_map_worker.exe` と同じフォルダーに置いたままにしてください。
 
 ## Z変位_Su の使い方
@@ -90,7 +91,7 @@ Z変位_Su だけを使う場合は `Z変位_Su.anm2` だけを `data/Script` �
 ### 解析してマップを作る
 
 1. タイムラインで写真・動画のオブジェクトをクリックして選びます（複数選択中は1つにしてください）。
-2. プラグイン画面で「選択オブジェクトを対象にする」→「解析して保存」。
+2. プラグイン画面で「解析モード」を選び（[解析モード](#解析モード標準--動画用)を参照。既定は標準）、「選択オブジェクトを対象にする」→「解析して保存」。
    編集メニューの `深度マップ_Su\選択を解析` からも実行できます。画面を閉じていても解析は進みます。
    オブジェクトの右クリックメニュー「プラグイン」→「深度マップ_Su」→「解析対象にする」では、右クリックしたオブジェクトが対象になります。
    解析中に AviUtl2 を閉じると、解析は中止されます。
@@ -104,6 +105,48 @@ Z変位_Su だけを使う場合は `Z変位_Su.anm2` だけを `data/Script` �
 
 解析直後の本体画面。レイヤー1の写真と同じ開始位置・長さで、レイヤー2に `深度マップ_Su` が配置されます。プレビューには深度マップ（白=手前）が表示されています。
 
+### 解析モード（標準 / 動画用）
+
+プラグイン画面の「解析モード」で選びます。選択は装置と同じく `settings.json` に残ります。
+
+| 解析モード | モデル | 向いている素材 |
+|---|---|---|
+| **標準（写真・動画）**（既定） | Depth Anything V2 Small。1枚ずつ推論します。 | 写真、細部を優先したい動画 |
+| **動画用（ちらつき軽減）** | Video Depth Anything Small。32枚ずつまとめて推論し、区間どうしの尺度を合わせます。 | カメラや被写体が動く動画 |
+
+動画用モードは、フレーム間の奥行きの**ちらつきを軽減**します（無くなるわけではありません）。
+開発時の実写4本の評価では、ちらつきの指標は標準モードのおよそ1/2〜1/3でした。素材によって変わります。
+
+- 動画用モードは、**奥行きの効きが弱くなる場合があります**。クリップ全体で共通の範囲を使って8bitにするため、
+  場面が大きく変わるクリップでは、1フレームで使う階調の幅が狭くなることがあります。`Z変位_Su` の「強さ」と「基準」で調整してください。
+  例えば標準モードのマップで強さ200にしていて立体感が弱ければ、強さを上げます。1カットずつオブジェクトを分けて解析すると改善する場合があります。
+- 8bit化の範囲は、クリップ全体の下位0.5%〜上位99.5%の値です（範囲外は黒か白になります）。標準モードは最小〜最大のままです。
+- 写真1枚でも使えますが、ちらつきの軽減は意味がないので標準モードを使ってください。
+
+動画用モードの「解像度」は、モデルに入力する大きさです。出力のマップは、どれを選んでも解析元と同じ大きさです。
+
+| 解像度 | 横長の入力（縦長は縦横が逆） | 内容 |
+|---|---|---|
+| **自動**（既定） | 下のどちらか | GPUで解析し、解析開始時の空き専用VRAMが6GB以上なら高精細、それ以外（CPU、取得できない場合を含む）は標準 |
+| 標準 | 294×518 | 速く、メモリが少なくて済みます |
+| 高精細 | 518×924 | 輪郭や細部が細かくなります。時間とメモリが増えます |
+
+16:9 以外（4:3、1:1 など）は、この形に引き伸ばして推論し、元の大きさに戻します。
+
+実測の目安（GeForce RTX 2070 と16スレッドのCPU、640×360の64フレーム。モデルの読み込みと画像の読み書きを含み、フレーム取得は含みません）:
+
+| 解像度 / 装置 | 1フレームあたり | メモリ |
+|---|---|---|
+| 標準 / GPU | 約0.09秒 | 専用VRAM 約1.5GB |
+| 高精細 / GPU | 約0.2秒 | 専用VRAM 約5GB |
+| 標準 / CPU | 約0.3秒 | RAM 約1.8GB |
+| 高精細 / CPU | 約1.1秒 | RAM 約6.2GB |
+
+- **VRAMが足りないGPUで高精細を選ぶと、エラーにならず共有メモリへ退避して極端に遅くなります。** その場合は中止して、標準を選んでください。
+- GPUで失敗してCPUへ切り替えた場合は、最初のフレームから解析し直します。解像度が自動なら標準になります。
+- 進捗の枚数は、22枚ずつまとめて進みます。解析中は、変換前の値を保存先に一時的に書きます（高精細で1フレーム約2MB、標準で約0.6MB。完了すると削除します）。
+- `result.json` の `mode`（`standard` / `video`）、`resolution`（`standard` / `high`）で、使った設定を確認できます。
+
 ### 解析に使う装置（CPU / GPU）
 
 プラグイン画面の「実行環境と保存先」を開き、「解析に使う装置」で **CPU**（既定）か **GPU（DirectML）** を選びます。
@@ -113,7 +156,7 @@ Z変位_Su だけを使う場合は `Z変位_Su.anm2` だけを `data/Script` �
 - 解析完了時の状態表示に、実際に使った装置が出ます。`result.json` の `device_used`（`cpu` / `gpu`）でも確認できます。
 - GPUが複数あるPCでは、Windows が高性能と判定した側を使います。GPUの番号を指定する項目はありません。
 
-実測（GeForce RTX 2070 と16スレッドのCPU、640×360の300フレーム。フレーム取得の時間は含まず、解析のみ）:
+標準モードの実測（GeForce RTX 2070 と16スレッドのCPU、640×360の300フレーム。フレーム取得の時間は含まず、解析のみ）:
 
 | 装置 | 300フレーム | 1フレームあたり |
 |---|---|---|
@@ -167,6 +210,12 @@ Depth Anything V2 **Small** は Apache-2.0 です（Base / Large は非商用ラ
 別のモデルを使う場合は、プラグイン画面の「実行環境と保存先」でパスを指定してください。
 GPUでの動作を確認しているのは同梱モデルだけです。
 
+動画用モードのモデルは [Video Depth Anything](https://github.com/DepthAnything/Video-Depth-Anything)
+（commit `4f5ae23`）の **Small**（`video_depth_anything_vits.pth`、Apache-2.0）です。Base / Large は非商用ライセンスのため使っていません。
+同梱の `models/vda/` は、公式の重みを ONNX に変換して3分割し、計算結果を変えない2点の改変
+（位置埋め込みの定数化、時間注意の行列積の書き換え）を加えたものです（[THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md)）。
+別の動画モデルへの差し替えには対応していません。
+
 ## 制約・注意
 
 ### Z変位_Su
@@ -181,9 +230,9 @@ GPUでの動作を確認しているのは同梱モデルだけです。
 ### 深度マップ_Su
 
 - 深度は**相対値**です。実際の距離ではありません。`Z変位_Su` の「基準」「強さ」で見た目を調整してください。
-- 静止画用モデルをフレームごとに使うため、動画では奥行きが揺れることがあります。正規化はクリップ全体で共通の範囲を使い、明るさの揺れだけは抑えています。
-- 解析の目安は、CPU（既定）が 640×360 で1フレーム約0.5秒（300フレームで約2.5分、フレーム取得を含めると約3.5分）。GPUは上の「解析に使う装置」を参照してください。速さはPCの構成で変わります。
-- GPUでの解析は GeForce RTX 2070 と Windows 11 でのみ確認しています。AMD・Intel のGPU、Windows 10 の実機では未確認です。
+- 標準モードは静止画用モデルをフレームごとに使うため、動画では奥行きが揺れることがあります。正規化はクリップ全体で共通の範囲を使い、明るさの揺れだけは抑えています。揺れが気になる場合は、動画用モードを試してください。
+- 標準モードの解析の目安は、CPU（既定）が 640×360 で1フレーム約0.5秒（300フレームで約2.5分、フレーム取得を含めると約3.5分）。GPUは上の「解析に使う装置」を参照してください。速さはPCの構成で変わります。
+- GPUでの解析（両モード）は GeForce RTX 2070 と Windows 11 でのみ確認しています。AMD・Intel のGPU、Windows 10 の実機では未確認です。
 - GPUドライバーの異常などでワーカーのプロセス自体が落ちた場合は、自動では切り替わりません。装置をCPUにして解析し直してください。
 - 動画の読み込みは AviUtl2 側の入力プラグイン（L-SMASH Works 等）に依存します。
 - 「追加効果を含めて解析」はグループ制御の追加効果を含みません（AviUtl2 SDK の仕様）。
@@ -206,6 +255,10 @@ cargo test --workspace
 # 実モデルでの推論テスト（任意。GPUがあればCPUとの一致も確認）
 set DEPTH_MAP_MODEL=%LOCALAPPDATA%\DepthMap_Su\models\depth-anything-v2-small.onnx
 cargo test --release -p depth-map-worker real_model
+# 動画用モードの ONNX を書き出す（Python / torch / onnx。版は tools/export_vda_onnx.py を参照）
+py -3 tools/export_vda_onnx.py --repo <Video-Depth-Anything の clone> --weights <video_depth_anything_vits.pth> --out <出力先>
+# 導入から解析・配置までの実機確認（検証用の本体を指定。引数は --help）
+py -3 tools/verify_live.py --aviutl2 <検証用AviUtl2> --image <静止画> --video <動画> --out <出力先>
 # Z変位_Su のLuaJIT回帰テスト（AviUtl2 本体のフォルダーを指定）
 set AVIUTL2_DIR=<AviUtl2のフォルダー>
 py -3 tests/z_displacement/test_script.py
@@ -213,7 +266,7 @@ py -3 tests/z_displacement/test_script.py
 
 成果物は `target/release/depth_map_su.dll`（`depth_map_su.aux2` に改名）、`target/release/depth_map_worker.exe`、
 `target/release/DirectML.dll`（exeと同じフォルダーに置く）です。
-配布zipとカタログ用データは `py -3 tools/build_release.py --model <モデル>` で作ります（Python と `xxhash` が必要。開発時のみ）。
+配布zipとカタログ用データは `py -3 tools/build_release.py --model <モデル> --vda-dir <書き出し先>` で作ります（Python と `xxhash` が必要。開発時のみ）。
 同梱するRustクレートのライセンス全文は `py -3 tools/gen_rust_licenses.py` で更新します。
 構成と検証の記録は [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)、カタログ登録の手順は [catalog/registration.md](catalog/registration.md) にあります。
 
@@ -222,7 +275,7 @@ py -3 tests/z_displacement/test_script.py
 MIT（[LICENSE](LICENSE)）。同梱している `DirectML.dll` は MIT ではなく、Microsoft のソフトウェアライセンス条項に従います
 （[licenses/DirectML-LICENSE.txt](licenses/DirectML-LICENSE.txt)。Windows 上でのみ使用でき、単体での再配布はできません。
 条項には、ソフトウェアが情報を収集して Microsoft へ送信する場合があると記載されています）。
-同梱しているサードパーティ（ONNX Runtime、DirectML、Depth Anything V2 Small、Rustクレート、
+同梱しているサードパーティ（ONNX Runtime、DirectML、Depth Anything V2 Small、Video Depth Anything Small、Rustクレート、
 埋め込みフォント）は [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) と [licenses/](licenses/) を参照してください。
 説明画像の写真は CC0 です（[出典](catalog/images/CREDITS.md)）。
 
