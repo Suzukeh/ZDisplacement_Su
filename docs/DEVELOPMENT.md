@@ -276,6 +276,54 @@ ERROR が出たときだけ作られる。
 - 配布ビルドは `build_release.py` が rustc の `--remap-path-prefix` でCargoホーム・rustupホーム・リポジトリのパスを `/cargo`・`/rustup`・`/src` に置き換えてからビルドする（Windowsのユーザー名を含む絶対パスをバイナリに残さない）。パスは実行環境から組み立て、`.cargo/config.toml` には書かない。
 - 登録手順は `catalog/registration.md`。
 
+## ビルド手順・同梱モデル詳細
+
+### ビルド
+
+Z変位_Su は `Script/Z変位_Su.anm2` だけで動作し、ビルドは不要です。
+深度マップ_Su のプラグインとワーカーには Rust（stable, x86_64-pc-windows-msvc）が必要です。ONNX Runtime 1.31 の静的ライブラリは
+初回ビルド時に `ort` クレートが自動で取得します。同時に `DirectML.dll` が `target/release/` にコピーされます。
+
+```
+cargo build --release -p depth-map-su -p depth-map-worker
+cargo test --workspace
+# 実モデルでの推論テスト（任意。GPUがあればCPUとの一致も確認）
+set DEPTH_MAP_MODEL=%LOCALAPPDATA%\DepthMap_Su\models\depth-anything-v2-small.onnx
+cargo test --release -p depth-map-worker real_model
+# 動画用モードの ONNX を書き出す（Python / torch / onnx。版は tools/export_vda_onnx.py を参照）
+py -3 tools/export_vda_onnx.py --repo <Video-Depth-Anything の clone> --weights <video_depth_anything_vits.pth> --out <出力先>
+# 導入から解析・配置までの実機確認（検証用の本体を指定。引数は --help）
+py -3 tools/verify_live.py --aviutl2 <検証用AviUtl2> --image <静止画> --video <動画> --out <出力先>
+# Z変位_Su のLuaJIT回帰テスト（AviUtl2 本体のフォルダーを指定）
+set AVIUTL2_DIR=<AviUtl2のフォルダー>
+py -3 tests/z_displacement/test_script.py
+```
+
+成果物は `target/release/depth_map_su.dll`（`depth_map_su.aux2` に改名）、`target/release/depth_map_worker.exe`、
+`target/release/DirectML.dll`（exeと同じフォルダーに置く）です。
+配布zipとカタログ用データは `py -3 tools/build_release.py --model <モデル> --vda-dir <書き出し先>` で作ります（Python と `xxhash` が必要。開発時のみ）。
+同梱するRustクレートのライセンス全文は `py -3 tools/gen_rust_licenses.py` で更新します。
+
+### 同梱モデル詳細
+
+- **標準モード**: [onnx-community/depth-anything-v2-small](https://huggingface.co/onnx-community/depth-anything-v2-small)
+  の `onnx/model.onnx`（99,060,839 bytes、SHA-256 `afb6a5c28f3b6bf1618c6e43f02073ef9dfdc70e937502d51603e57b0a1df10c`、Apache-2.0）。
+  未設定時はプラグインと同じフォルダーの `models/depth-anything-v2-small.onnx` を使う（差し替え時は「実行環境と保存先」で指定。GPU動作確認済みは同梱モデルのみ）。
+- **動画用モード**: [Video Depth Anything](https://github.com/DepthAnything/Video-Depth-Anything)（commit `4f5ae23`）の
+  Small（`video_depth_anything_vits.pth`、Apache-2.0）。
+  同梱の `models/vda/` は、公式の重みを ONNX に変換して3分割し、計算結果を変えない2点の改変
+  （位置埋め込みの定数化、時間注意の行列積の書き換え）を加えたもの（`THIRD_PARTY_LICENSES.md` 参照）。
+  未設定時は `models/vda/vda_s_weights.bin`（同じフォルダーの `.onnx` と一組）を使う。別の動画モデルへの差し替えには非対応。
+- 旧 `深度マップ_Su` 単体版の設定（`%LOCALAPPDATA%\DepthMap_Su\settings.json`）はそのまま引き継ぐ。
+
+### 検証の範囲（全体まとめ）
+
+- AviUtl2 2.1.14 で基本機能を確認し、クリックでの対象指定・解析して配置・終了処理は 2.1.20 でも確認済み。
+- 動画ファイル出力、異なる本体バージョン、他作者の直接描画系効果との組み合わせは未検証。
+- 動画用モードの実写4本での評価（ちらつき指標は標準モードのおよそ 1/2〜1/3）は開発時の試作によるもので、素材により変動する。
+- 進捗の枚数は22枚ずつまとめて進み、解析中は変換前の値を保存先に一時的に書く（高精細で1フレーム約2MB、標準で約0.6MB。完了時に削除）。
+- CPUとGPU（DirectML）の出力差は、640×360の300フレームで8bit階調差が平均0.0002、最大1（単体推論は1フレーム約0.065秒、前後処理はCPU）。
+
 ## Z変位_Su（`Script/Z変位_Su.anm2`）の設計と検証
 
 画像や文字の明るさを高さとして、メッシュを Z 方向へ変形するアニメーション効果。`obj.drawpoly` に頂点 Z 付きのポリゴンを渡すので、標準描画の回転・カメラ制御に追従する。
